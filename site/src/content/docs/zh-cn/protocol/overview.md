@@ -101,6 +101,8 @@ agy 1.5.9 起声明 `headless` 与 `acp-stdio`，旧版只保留 headless。agy 
 | `artifact_not_found` | 404 | artifactId 未知或已淘汰 |
 | `session_not_continuable` | 409 | 该工具没有任何续接回合的通道（`continuation = single-turn`），不能开 conversation |
 | `context_exhausted` | 422 | CLI 报告历史已装不进上下文窗口。原样重试无解——应开新会话或缩短历史。判定来自 CLI 自己的失败文本，不做预算预测 |
+| `artifact_quota_exceeded` | 413 | 上传附件超出 `[artifact]` 配额（单件体积，或租户 CAS 总量含在途）。`artifact_upload_start` 阶段即拒绝并回失败帧；清理 CAS 或调大配额后可重试 |
+| `storage_full` | 507 | chunk 写盘遇 ENOSPC/EDQUOT——宿主磁盘物理写满。传输当场中止；先腾空间再重试 |
 
 ## 排队语义
 

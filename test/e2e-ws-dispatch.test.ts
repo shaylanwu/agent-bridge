@@ -276,6 +276,8 @@ beforeAll(async () => {
     registry: new TaskRegistry(),
     store,
     artifactRootDir: artifactRoot,
+    // 配额故意给小（单件 64B）：artifact describe 的超限上传用例靠它触发 start 阶段拒绝
+    artifactLimits: { maxArtifactBytes: 64, maxTotalBytes: 64 * 1024 },
     // 桥接侧日志接出来：失败断言要能看见「为什么没上行」，而不是只看到空数组
     log: (level, line) => logs.push(`[${level}] ${line}`),
   });
@@ -530,6 +532,34 @@ describe('WS 直连：artifact', () => {
     );
     expect(frame).toMatchObject({ found: true, name: 'notes.txt', mimeType: 'text/plain' });
     expect(Buffer.from(String(frame['data'] ?? ''), 'base64').toString('utf8')).toBe('HELLO');
+  });
+
+  it('超配额上传：start 阶段拒绝并回失败帧（transferId 回落为 operationId）', async () => {
+    await ensureConnected();
+    // 配额在 beforeAll 里给小：单件 64B。声明 65537B 的上传必须在 start 就被拒——
+    // 修复前 startUpload 失败只写本地日志、平台零帧；配额拒绝若沿用会变成「chunk 发出去
+    // 收 transfer_not_found」，错误码与真实原因脱节。
+    sendToBridge({
+      type: 'artifact_upload_start',
+      taskId: 'ws_cancel_1',
+      operationId: 'op_quota_e2e',
+      name: 'big.bin',
+      mimeType: 'application/octet-stream',
+      size: 65537,
+      sha256: 'b'.repeat(64),
+    });
+
+    const frame = await waitForFrame(
+      (reply) =>
+        reply.type === 'artifact_upload_result' && reply['transferId'] === 'op_quota_e2e',
+      'artifact_upload_result 失败帧（配额拒绝；平台必须能感知 start 被拒）',
+    );
+    expect(frame).toMatchObject({
+      status: 'failed',
+      errorCode: 'artifact_quota_exceeded',
+    });
+    // 拒绝零残留：没有 chunk ack，也没有任何 ready 帧
+    expect(frames.some((f) => f.type === 'artifact_upload_ready' && f['transferId'] === 'op_quota_e2e')).toBe(false);
   });
 });
 

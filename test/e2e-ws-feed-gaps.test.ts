@@ -216,6 +216,8 @@ beforeAll(async () => {
     registry: new TaskRegistry(),
     store,
     artifactRootDir: join(tmpRoot, 'artifacts'),
+    // 该 harness 不测上传路径：配额两维全关（add-artifact-quota 后 limits 为必选字段）
+    artifactLimits: { maxArtifactBytes: 0, maxTotalBytes: 0 },
     log: (level, line) => logs.push(`[${level}] ${line}`),
   });
 }, 60_000);

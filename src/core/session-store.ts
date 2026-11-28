@@ -2370,6 +2370,36 @@ export class SessionStore {
     return rows.map(toArtifact);
   }
 
+  /**
+   * 租户 CAS 已提交字节（去重后）：同内容（同 storage_key）只按一份计——
+   * 这才是 CAS 真实占盘量，按行 SUM 会把去重红利抹掉（add-artifact-quota 记账口径）。
+   */
+  artifactCasBytes(tenantId = DEFAULT_TENANT): number {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(s), 0) AS total FROM (
+           SELECT MAX(size) AS s, storage_key FROM artifacts WHERE tenant_id = ? GROUP BY storage_key
+         )`,
+      )
+      .get(tenantId) as { total: number | null };
+    return Number(row.total ?? 0);
+  }
+
+  /**
+   * 在途上传声明量：direction='upload' 且 state='uploading'。
+   * 下载传输的 state 也叫 'uploading'（历史命名）但只读不写盘，必须按 direction 过滤；
+   * aborted/committed 不计——ENOSPC 当场置 aborted 正是为了不让幽灵声明量永久占位。
+   */
+  uploadingBytes(tenantId = DEFAULT_TENANT): number {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(size), 0) AS total FROM artifact_transfers
+         WHERE tenant_id = ? AND direction = 'upload' AND state = 'uploading'`,
+      )
+      .get(tenantId) as { total: number | null };
+    return Number(row.total ?? 0);
+  }
+
   deleteArtifact(artifactId: string, tenantId = DEFAULT_TENANT): void {
     this.db
       .prepare('DELETE FROM artifacts WHERE tenant_id = ? AND artifact_id = ?')

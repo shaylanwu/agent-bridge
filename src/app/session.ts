@@ -41,7 +41,7 @@ import type { ClaudeResident } from './claude-resident.js';
 import { authorizeService } from './service-gate.js';
 import { DEFAULT_TENANT, type SessionStore } from '../core/session-store.js';
 import { DEFAULT_APPROVAL_TTL_MS } from '../core/permission-ledger.js';
-import { ArtifactTransferManager } from '../core/artifact-transfer.js';
+import { ArtifactTransferManager, type ArtifactQuotaLimits } from '../core/artifact-transfer.js';
 import { InteractionUrlVault } from '../core/interaction-url.js';
 import { DEFAULT_INTERACTION_TIMEOUT_MS, DEFAULT_MAX_INTERACTIONS_PER_TASK } from '../infra/config.js';
 
@@ -83,6 +83,8 @@ export interface SessionOptions {
   store: SessionStore;
   /** 入站附件 CAS 根目录 */
   artifactRootDir: string;
+  /** 附件存储配额（add-artifact-quota）：必选，默认值在 bootstrap 解析层补齐 */
+  artifactLimits: ArtifactQuotaLimits;
   log: SessionLog;
 }
 
@@ -198,6 +200,7 @@ export function createSession(opts: SessionOptions): BridgeSession {
     store: opts.store,
     emit: (msg) => emitter?.emit(msg),
     rootDir: opts.artifactRootDir,
+    limits: opts.artifactLimits,
   });
   const artifactsByTenant = new Map<string, ArtifactTransferManager>();
   const artifactsForTenant = (tenantId: string): ArtifactTransferManager => {
@@ -209,6 +212,7 @@ export function createSession(opts: SessionOptions): BridgeSession {
       emit: (msg) => emitter?.emit(msg),
       rootDir: opts.artifactRootDir,
       tenantId,
+      limits: opts.artifactLimits,
     });
     artifactsByTenant.set(tenantId, manager);
     return manager;
@@ -363,7 +367,16 @@ export function createSession(opts: SessionOptions): BridgeSession {
           });
           emitter.emit({ type: 'artifact_upload_ready', ...ready });
         } catch (error) {
+          // start 阶段拒绝必须回帧（add-artifact-quota）：此前只写本地日志，平台零感知——
+          // 配额拒绝后平台会继续发 chunk，收到的却是 transfer_not_found，错误码与真实原因脱节。
+          // transferId 用 operationId 兜底，沿用下载方向 start 失败的既有先例。
           opts.log('error', `[agent-bridge] 附件上传启动失败：${(error as Error).message}`);
+          emitter.emit({
+            type: 'artifact_upload_result',
+            transferId: msg.operationId,
+            status: 'failed',
+            errorCode: (error as { code?: string }).code ?? 'artifact_upload_failed',
+          });
         }
         return;
       }

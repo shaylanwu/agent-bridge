@@ -57,6 +57,13 @@ export const BRIDGE_ERROR_CODES = [
   // 只由 CLI **自己报出的超限文本**触发（core/context-overflow.ts），不做预算预测：
   // 重试同一个 prompt 一定还是失败，正确处理是「开新会话 / 缩短历史」，不是原样重试。
   'context_exhausted',
+  // —— 附件存储配额（add-artifact-quota）——
+  // start 阶段拒绝：单件体积或租户 CAS 总量（含在途）超上限；重试同一上传仍会超，
+  // 正确处理是清理 CAS（TTL / :gc）或调大 [artifact] 配额。
+  'artifact_quota_exceeded',
+  // 写盘遇 ENOSPC/EDQUOT：磁盘真满，重试无意义；需清理空间或换机。与 artifact_quota_exceeded
+  // 分开——配额是本服务策略（可调），磁盘满是宿主机物理状态（不可调）。
+  'storage_full',
 ] as const;
 
 export type BridgeErrorCode = (typeof BRIDGE_ERROR_CODES)[number];
@@ -119,6 +126,11 @@ export const ERROR_HTTP_STATUS: Record<BridgeErrorCode, number> = {
   // 请求本身没写错，服务端也没坏，是「这段历史装不进模型的上下文窗口」⇒ 422（语义不可处理）。
   // 重试无效，客户端应改用新会话或缩短历史。
   context_exhausted: 422,
+  // 载荷超过本服务配额（RFC 9110 413 Payload Too Large 语义正对：是「本服务」的策略上限，
+  // 不是报文畸形）；清理 CAS 或调大 [artifact] 配额后可重试。
+  artifact_quota_exceeded: 413,
+  // RFC 4918 507 Insufficient Storage：宿主磁盘物理写满（ENOSPC/EDQUOT），非本服务策略。
+  storage_full: 507,
 };
 
 /** RFC 9457 `application/problem+json` 对象 */

@@ -58,6 +58,13 @@ interface DownloadTransfer {
   fd?: number;
 }
 
+export interface ArtifactQuotaLimits {
+  /** 单件体积上限（字节）；0 = 不限 */
+  maxArtifactBytes: number;
+  /** 租户 CAS 总量上限（字节，含在途 upload）；0 = 不限 */
+  maxTotalBytes: number;
+}
+
 export class ArtifactTransferManager {
   private readonly transfers = new Map<string, Transfer>();
   private readonly byOperation = new Map<string, string>();
@@ -70,6 +77,8 @@ export class ArtifactTransferManager {
       emit: (msg: ClientMessage) => void;
       rootDir: string;
       tenantId?: string;
+      /** 配额必选：漏接线直接编译失败，不做「缺省静默无配额」（add-artifact-quota） */
+      limits: ArtifactQuotaLimits;
     },
   ) {
     this.root = deps.rootDir;
@@ -180,6 +189,27 @@ export class ArtifactTransferManager {
     }
     if (!this.deps.store.getSession(input.sessionId)) {
       throw new ArtifactTransferError('session_not_found', `会话不存在：${input.sessionId}`);
+    }
+    // 配额（add-artifact-quota）：检查点必须在所有幂等 return 之后（重放已存在的传输不重新计费）。
+    // 单件：声明体积直接对比上限。
+    const { maxArtifactBytes, maxTotalBytes } = this.deps.limits;
+    if (maxArtifactBytes > 0 && input.size > maxArtifactBytes) {
+      throw new ArtifactTransferError(
+        'artifact_quota_exceeded',
+        `单件体积 ${input.size} 超过 max_artifact_bytes ${maxArtifactBytes}`,
+      );
+    }
+    // 总量：committed CAS（同内容按 storage_key 去重）+ 在途 upload 声明量 + 本件。
+    // 已知保守偏差：本件与既有内容同 sha256 时仍按新件计（提前拒绝方向，可接受）。
+    if (maxTotalBytes > 0) {
+      const casBytes = this.deps.store.artifactCasBytes(this.tenant());
+      const inflight = this.deps.store.uploadingBytes(this.tenant());
+      if (casBytes + inflight + input.size > maxTotalBytes) {
+        throw new ArtifactTransferError(
+          'artifact_quota_exceeded',
+          `租户 CAS 总量将超上限：已提交 ${casBytes} + 在途 ${inflight} + 本件 ${input.size} > max_total_bytes ${maxTotalBytes}`,
+        );
+      }
     }
     const chunkSize = Math.min(
       MAX_CHUNK_SIZE,
@@ -306,10 +336,27 @@ export class ArtifactTransferManager {
       throw new ArtifactTransferError('size_exceeded', 'chunk 超出声明的文件大小');
     }
     const fd = openSync(transfer.tempPath, 'r+');
+    let writeError: NodeJS.ErrnoException | undefined;
     try {
       writeSync(fd, bytes, 0, bytes.length, transfer.nextOffset);
+    } catch (error) {
+      writeError = error as NodeJS.ErrnoException;
     } finally {
       closeSync(fd);
+    }
+    if (writeError) {
+      // 磁盘真满（ENOSPC/EDQUOT）：当场中止——不得停留在 uploading，否则该传输的声明量
+      // 会永久占用在途记账，把后续全部上传系统性误拒（24h 的 stale 清理来不及兜底）。
+      // 临时文件必须在 fd 关闭之后删（Windows 上句柄未关时 rmSync 会 EBUSY）。
+      if (writeError.code === 'ENOSPC' || writeError.code === 'EDQUOT') {
+        rmSync(transfer.tempPath, { force: true });
+        this.transfers.delete(transfer.transferId);
+        this.byOperation.delete(`${transfer.sessionId}:${transfer.operationId}`);
+        const persisted = this.deps.store.getTransfer(transfer.transferId, this.tenant());
+        if (persisted) this.deps.store.saveTransfer({ ...persisted, state: 'aborted' });
+        throw new ArtifactTransferError('storage_full', `磁盘已满：${writeError.message}`);
+      }
+      throw writeError;
     }
     const nextOffset = transfer.nextOffset + bytes.length;
     this.deps.store.updateTransferOffset(transfer.transferId, nextOffset, this.tenant());

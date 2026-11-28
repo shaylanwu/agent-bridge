@@ -123,6 +123,15 @@ export interface BridgeConfig {
     taskMaxBytes?: number;
     globalMaxBytes?: number;
   };
+  /**
+   * 附件存储配额（add-artifact-quota）：单件体积与租户 CAS 总量上限。
+   * 未写 `[artifact]` 段 = 用默认（512 MiB / 2 GiB，接线处补齐）；单维 0 = 关闭该维。
+   * 总量记账含在途上传（direction=upload 且 state=uploading），不含下载方向与已中止传输。
+   */
+  artifact?: {
+    maxArtifactBytes?: number;
+    maxTotalBytes?: number;
+  };
   /** 设备展示名（默认 hostname） */
   label?: string;
   /** 记一次绑定时间，便于排查 */
@@ -290,6 +299,27 @@ export function resolveDiffMaxBytes(fromConfig?: number): number {
   const chosen = envValue !== undefined && Number.isFinite(envValue) && envValue > 0 ? envValue : fromConfig;
   if (chosen === undefined || !Number.isFinite(chosen) || chosen <= 0) return DEFAULT_DIFF_MAX_BYTES;
   return Math.min(DIFF_MAX_CEILING, Math.max(DIFF_MIN_BYTES, Math.floor(chosen)));
+}
+
+/**
+ * 附件存储配额默认（add-artifact-quota）：单件 512 MiB / 租户 CAS 总量 2 GiB。
+ * 比例刻意保持 1:4——单件若与总量同级，一件就能独占配额把同租户其他上传全拒。
+ * 语义：未配置该维 = 用默认；显式 0 = 关闭该维（不限）；负值在解析层已被拒。
+ */
+export const DEFAULT_ARTIFACT_MAX_BYTES = 512 * 1024 * 1024;
+export const DEFAULT_ARTIFACT_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
+
+export function resolveArtifactLimits(fromConfig?: BridgeConfig['artifact']): {
+  maxArtifactBytes: number;
+  maxTotalBytes: number;
+} {
+  const artifact = fromConfig ?? {};
+  const pick = (value: number | undefined, fallback: number): number =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
+  return {
+    maxArtifactBytes: pick(artifact.maxArtifactBytes, DEFAULT_ARTIFACT_MAX_BYTES),
+    maxTotalBytes: pick(artifact.maxTotalBytes, DEFAULT_ARTIFACT_TOTAL_BYTES),
+  };
 }
 
 /** 控制面默认端口（显式写在配置里即可改；端口 0 = 由系统分配） */
@@ -525,6 +555,12 @@ function serializeConfig(cfg: BridgeConfig): string {
     if (cfg.feed.globalMaxBytes !== undefined) feed['global_max_bytes'] = cfg.feed.globalMaxBytes;
     if (Object.keys(feed).length > 0) out['feed'] = feed;
   }
+  if (cfg.artifact !== undefined) {
+    const artifact: Record<string, unknown> = {};
+    if (cfg.artifact.maxArtifactBytes !== undefined) artifact['max_artifact_bytes'] = cfg.artifact.maxArtifactBytes;
+    if (cfg.artifact.maxTotalBytes !== undefined) artifact['max_total_bytes'] = cfg.artifact.maxTotalBytes;
+    if (Object.keys(artifact).length > 0) out['artifact'] = artifact;
+  }
   if (cfg.label !== undefined) out['label'] = cfg.label;
   if (cfg.boundAt !== undefined) out['boundAt'] = cfg.boundAt;
   const body = stringifyToml(out);
@@ -692,6 +728,24 @@ export function loadConfig(): BridgeConfig | null {
     }
   }
 
+  const artifactValue = raw['artifact'];
+  if (artifactValue !== undefined && (typeof artifactValue !== 'object' || artifactValue === null || Array.isArray(artifactValue))) {
+    throw invalidConfig(file, 'artifact 必须是 TOML 表');
+  }
+  let artifact: BridgeConfig['artifact'];
+  if (artifactValue !== undefined) {
+    const artifactRaw = artifactValue as Record<string, unknown>;
+    const anyArtifactSet = ['max_artifact_bytes', 'max_total_bytes'].some(
+      (key) => artifactRaw[key] !== undefined,
+    );
+    if (anyArtifactSet) {
+      artifact = {
+        maxArtifactBytes: optionalNumber(artifactRaw['max_artifact_bytes'], 'artifact.max_artifact_bytes', file, 0),
+        maxTotalBytes: optionalNumber(artifactRaw['max_total_bytes'], 'artifact.max_total_bytes', file, 0),
+      };
+    }
+  }
+
   const mcpValue = raw['mcp'];
   if (mcpValue !== undefined && (typeof mcpValue !== 'object' || mcpValue === null || Array.isArray(mcpValue))) {
     throw invalidConfig(file, 'mcp 必须是 TOML 表');
@@ -776,6 +830,7 @@ export function loadConfig(): BridgeConfig | null {
     ...(controlPlane !== undefined ? { controlPlane } : {}),
     ...(gateway !== undefined ? { gateway } : {}),
     ...(feed !== undefined ? { feed } : {}),
+    ...(artifact !== undefined ? { artifact } : {}),
     ...(label !== undefined ? { label } : {}),
     ...(boundAt !== undefined ? { boundAt } : {}),
   };

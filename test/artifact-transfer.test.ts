@@ -33,6 +33,8 @@ function setup() {
     store,
     rootDir: join(dir, 'artifacts'),
     emit: (msg) => sent.push(msg),
+    // 既有用例不关心配额：0/0 = 两维全关；配额行为在「存储配额」describe 里单独构造小限额
+    limits: { maxArtifactBytes: 0, maxTotalBytes: 0 },
   });
   cleanups.push(() => {
     store.close();
@@ -125,6 +127,7 @@ describe('ArtifactTransferManager', () => {
       store,
       rootDir: join(dir, 'artifacts'),
       emit: () => undefined,
+      limits: { maxArtifactBytes: 0, maxTotalBytes: 0 },
     });
     const resumed = restarted.startUpload({
       sessionId: 'bt_art',
@@ -287,6 +290,7 @@ describe('ArtifactTransferManager', () => {
       store,
       rootDir: join(dir, 'artifacts'),
       emit: (msg) => restartedSent.push(msg),
+      limits: { maxArtifactBytes: 0, maxTotalBytes: 0 },
     });
     restarted.startDownload({
       sessionId: 'bt_art',
@@ -440,6 +444,7 @@ describe('ArtifactTransferManager', () => {
       emit: (msg) => {
         if (msg.type === 'artifact_download_chunk') throw new Error('socket closed');
       },
+      limits: { maxArtifactBytes: 0, maxTotalBytes: 0 },
     });
     vi.mocked(openSync).mockClear();
     vi.mocked(closeSync).mockClear();
@@ -644,7 +649,7 @@ describe('ArtifactTransferManager', () => {
       size: body.length, sha256: sha(body),
     });
     manager.writeChunk({ transferId: ready.transferId, offset: 0, data: body.toString('base64'), chunkSha256: sha(body) });
-    const restarted = new ArtifactTransferManager({ store, rootDir: join(dir, 'artifacts'), emit: () => undefined });
+    const restarted = new ArtifactTransferManager({ store, rootDir: join(dir, 'artifacts'), emit: () => undefined, limits: { maxArtifactBytes: 0, maxTotalBytes: 0 } });
     expect(restarted.completeUpload({ transferId: ready.transferId, size: body.length, sha256: sha(body) })).toMatchObject({
       committed: true,
       artifactId: ready.artifactId,
@@ -699,7 +704,7 @@ describe('ArtifactTransferManager', () => {
     mkdirSync(dirname(target), { recursive: true });
     renameSync(persisted.tempPath!, target);
 
-    const restarted = new ArtifactTransferManager({ store, rootDir: join(dir, 'artifacts'), emit: () => undefined });
+    const restarted = new ArtifactTransferManager({ store, rootDir: join(dir, 'artifacts'), emit: () => undefined, limits: { maxArtifactBytes: 0, maxTotalBytes: 0 } });
     expect(restarted.completeUpload({ transferId: ready.transferId, size: body.length, sha256: whole })).toMatchObject({
       committed: true,
       artifactId: ready.artifactId,

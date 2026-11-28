@@ -304,6 +304,22 @@ global_max_bytes = 67108864   # 全库事件 payload 总字节预算（0 = 关�
 `eventWindow.gaps` 的元素带 `reason: count | task_bytes | global_bytes`；
 前缀删除则推进 `prunedThrough`（旧游标会收到 `session_history_pruned`，而不是被静默挖洞）。
 
+**附件存储有配额**（默认策略而非产品硬上限 —— 用 `[artifact]` 段调整或关闭）：
+
+```toml
+[artifact]
+max_artifact_bytes = 536870912   # 单件附件体积上限（0 = 关闭该维）
+max_total_bytes    = 2147483648  # 租户 CAS 总量上限（0 = 关闭该维）
+```
+
+不写该段 = 使用上述默认值（512 MiB / 2 GiB；比例刻意 1:4 —— 单件若与总量同级，一件就能独占配额
+把同租户其他上传全拒）。总量记账 = 已提交 CAS（同内容按 storage_key 去重，只按一份计）+
+在途上传声明量 + 本件；**下载方向与已中止传输不计入**。命中任一配额时在 `artifact_upload_start`
+阶段即拒绝（`artifact_quota_exceeded`，零 chunk 落盘）且**必须回帧**——平台收到
+`artifact_upload_result { transferId: operationId, status: "failed", errorCode }`，而不是只有本地日志。
+写盘遇 ENOSPC/EDQUOT 时传输当场中止并回 `storage_full`：临时文件清理、传输记录不停留在
+uploading（其声明量不会永久占用在途记账，把后续上传系统性误拒）。
+
 **打开状态库时先跑一次 `PRAGMA quick_check`**（`SessionStore` 的 `integrityCheck`，缺省开启，可显式关闭）。
 理由不是洁癖：损坏的 SQLite 文件通常**能正常打开**、schema 也读得出来，只是跑到一半读页失败 ——
 那种现场是「任务执行到一半报内部错误」，几乎无法排查。自检把故障提前到启动：不合格就拒绝启动，
@@ -595,6 +611,8 @@ bridge 会在终态 `task_status` 上**回显 `requestedBy`**，供平台落 `re
 | `idempotency_conflict` | 同一幂等键携带了不同的请求指纹 |
 | `session_not_continuable` | 该工具没有任何续接回合的通道（`executionModes[].continuation` 为 `single-turn`），`sessionMode = conversation` 在**创建时**即被拒绝 |
 | `context_exhausted` | CLI 自己报告历史已装不进上下文窗口（`prompt is too long: … tokens > … maximum`、`context_length_exceeded` 等）。原样重试同一个 prompt 一定还是失败——应开新会话或缩短历史。判定来自 CLI 自己的失败文本（**不做**模型上下文预算预测），且只替换 `agent_error` |
+| `artifact_quota_exceeded` | 上传附件超出 `[artifact]` 配额（单件体积，或租户 CAS 总量含在途）：`artifact_upload_start` 阶段即拒绝并回 `artifact_upload_result` 失败帧，零 chunk 落盘。清理 CAS（TTL / `:gc`）或调大配额后可重试 |
+| `storage_full` | 写盘遇 ENOSPC/EDQUOT：宿主磁盘物理写满（非本服务策略），传输当场中止、临时文件清理。重试无意义，先腾空间 |
 | `unauthorized` / `invalid_token` / `token_expired` / `insufficient_scope` | 服务令牌四类失败 |
 | `protocol_incompatible` / `internal` | 版本不匹配 / bridge 自身异常 |
 

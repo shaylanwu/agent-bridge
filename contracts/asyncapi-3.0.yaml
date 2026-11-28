@@ -998,3 +998,5 @@ components:
         - artifact_not_found
         - session_not_continuable
         - context_exhausted
+        - artifact_quota_exceeded
+        - storage_full

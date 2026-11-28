@@ -343,6 +343,25 @@ interactions live in their own table and are never touched). An in-window evicti
 `eventWindow.gaps` entries carry `reason: count | task_bytes | global_bytes`, and prefix deletions advance
 `prunedThrough` (so old cursors get `session_history_pruned` instead of a silent hole).
 
+**Artifact storage is quota-bounded** (default policy, not a hard product limit — tune or disable via the
+`[artifact]` section):
+
+```toml
+[artifact]
+max_artifact_bytes = 536870912   # per-artifact size cap (0 = off)
+max_total_bytes    = 2147483648  # per-tenant CAS total cap (0 = off)
+```
+
+Omit the section to take the defaults shown above (512 MiB / 2 GiB; the 1:4 ratio is deliberate — an
+artifact as large as the total could monopolize the whole budget). The total counts committed CAS content
+(deduplicated by storage_key — identical content counts once) plus declared sizes of in-flight uploads
+plus the new artifact; downloads and aborted transfers are **not** counted. Breaching either cap rejects at
+the `artifact_upload_start` stage (`artifact_quota_exceeded`, zero chunks written) **with a frame** — the
+platform receives `artifact_upload_result { transferId: operationId, status: "failed", errorCode }`,
+never just a local log line. On ENOSPC/EDQUOT the transfer aborts on the spot and replies
+`storage_full`: the temp file is cleaned up and the record never stays in `uploading` (its declared size
+must not permanently occupy the in-flight budget and starve every later upload).
+
 **The state DB runs `PRAGMA quick_check` when it is opened** (`SessionStore`'s `integrityCheck`, on by
 default, can be disabled). Not for tidiness: a corrupt SQLite file usually **opens fine** and even reads its
 schema, then fails on a page read halfway through a task — the crime scene is "task failed with an internal
@@ -656,6 +675,8 @@ v1. **But if a message carries a token, it must verify** — there is no "presen
 | `idempotency_conflict` | The same idempotency key was reused with a different request fingerprint |
 | `session_not_continuable` | The tool has no way to continue a session (`executionModes[].continuation` is `single-turn`), so `sessionMode = conversation` is refused at creation |
 | `context_exhausted` | The CLI itself reported that the history no longer fits its context window (`prompt is too long: … tokens > … maximum`, `context_length_exceeded`, …). Retrying the same prompt cannot succeed — open a new session or shorten the history. Detected from the CLI's own failure text (**never** predicted from a model budget table), and it only replaces `agent_error` |
+| `artifact_quota_exceeded` | An upload exceeds the `[artifact]` quota (per-artifact size, or per-tenant CAS total incl. in-flight): rejected at the `artifact_upload_start` stage with an `artifact_upload_result` failure frame, zero chunks written. Clean up the CAS (TTL / `:gc`) or raise the quota, then retry |
+| `storage_full` | A chunk write hit ENOSPC/EDQUOT — the host disk is physically full (not this service's policy). The transfer aborts on the spot and the temp file is cleaned up; retrying is pointless until space is freed |
 | `unauthorized` / `invalid_token` / `token_expired` / `insufficient_scope` | Service-token failures |
 | `protocol_incompatible` / `internal` | Version mismatch / bridge-side fault |
 
