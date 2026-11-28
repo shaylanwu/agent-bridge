@@ -350,6 +350,12 @@ export type ClientMessage =
        * （spec：无结构化 artifact 事件时不读取内容）；此时 get_artifact 如实回 artifact_not_found。
        */
       contentUnavailableReason?: string;
+      /**
+       * 入站扫描判不净的隔离原因（add-artifact-quarantine）：出现即代表该附件**内容拒读**——
+       * get_artifact 回 artifact_quarantined（423）、分块下载与控制面下载拒绝；
+       * 释放只走本机 CLI `artifacts release`。元数据仍在（证据保留、可审计）。
+       */
+      quarantineReason?: string;
       eventSeq?: number;
     }
   | {

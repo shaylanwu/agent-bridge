@@ -104,6 +104,11 @@ agent-bridge approvals purge           # drop expired rows
 agent-bridge sessions list                        # sessions + event range + last update
 agent-bridge sessions purge --session=tk_9f1c2a   # delete one terminated session
 agent-bridge sessions purge --older-than=14       # delete terminated sessions idle for 14+ days
+
+# Quarantined artifacts (add-artifact-quarantine): inbound artifacts the scanner rejected keep
+# their metadata but refuse content reads
+agent-bridge artifacts list                        # list quarantined artifacts and reasons
+agent-bridge artifacts release art_9f1c2a          # false-positive exit: clear the flag (local only)
 ```
 
 > `agent-bridge daemon start <platformUrl>` / `stop` / `status` provides lightweight background management
@@ -350,6 +355,9 @@ interactions live in their own table and are never touched). An in-window evicti
 [artifact]
 max_artifact_bytes = 536870912   # per-artifact size cap (0 = off)
 max_total_bytes    = 2147483648  # per-tenant CAS total cap (0 = off)
+scan_command       = ["clamdscan", "--no-summary"]  # inbound scanner argv (optional; the bridge appends the file path as the last argument, no shell)
+scan_timeout_ms    = 30000       # scan timeout (1000 ~ 600000)
+on_scan_error      = "quarantine" # ownership of scanner failures/timeouts: quarantine (default, fail closed) | allow
 ```
 
 Omit the section to take the defaults shown above (512 MiB / 2 GiB; the 1:4 ratio is deliberate — an
@@ -361,6 +369,19 @@ platform receives `artifact_upload_result { transferId: operationId, status: "fa
 never just a local log line. On ENOSPC/EDQUOT the transfer aborts on the spot and replies
 `storage_full`: the temp file is cleaned up and the record never stays in `uploading` (its declared size
 must not permanently occupy the in-flight budget and starve every later upload).
+
+**Inbound scanning & quarantine** (active only when `scan_command` is configured; otherwise behavior is
+identical to not having the feature): `artifact_upload_complete` runs the scanner **synchronously** after
+full-file SHA verification and before commit. Verdict contract: exit code 0 = clean, any non-zero =
+not clean (the bridge does not guess per-scanner exit-code tables); timeout or unexecutable scanner is a
+scanner failure owned by `on_scan_error` (default `quarantine`, fail closed). A not-clean artifact is
+**still committed** (evidence kept, quota counted as usual, TTL-reclaimable) but its `task_artifact`
+event carries `quarantineReason` (first scanner output line, ≤200 chars, redacted) and **every content
+read is refused**: WS `get_artifact` replies `artifact_quarantined` (HTTP 423), and the chunked-download
+and control-plane download paths refuse equally. The only false-positive exit is the local CLI:
+`agent-bridge artifacts release <artifactId>` (no remote release channel — a compromised platform must
+not be able to release its own malicious payload). Scanning never re-runs over historical artifacts;
+clearing `scan_command` does not lift existing quarantines.
 
 **The state DB runs `PRAGMA quick_check` when it is opened** (`SessionStore`'s `integrityCheck`, on by
 default, can be disabled). Not for tidiness: a corrupt SQLite file usually **opens fine** and even reads its
@@ -677,6 +698,7 @@ v1. **But if a message carries a token, it must verify** — there is no "presen
 | `context_exhausted` | The CLI itself reported that the history no longer fits its context window (`prompt is too long: … tokens > … maximum`, `context_length_exceeded`, …). Retrying the same prompt cannot succeed — open a new session or shorten the history. Detected from the CLI's own failure text (**never** predicted from a model budget table), and it only replaces `agent_error` |
 | `artifact_quota_exceeded` | An upload exceeds the `[artifact]` quota (per-artifact size, or per-tenant CAS total incl. in-flight): rejected at the `artifact_upload_start` stage with an `artifact_upload_result` failure frame, zero chunks written. Clean up the CAS (TTL / `:gc`) or raise the quota, then retry |
 | `storage_full` | A chunk write hit ENOSPC/EDQUOT — the host disk is physically full (not this service's policy). The transfer aborts on the spot and the temp file is cleaned up; retrying is pointless until space is freed |
+| `artifact_quarantined` | The inbound scanner rejected the artifact (423 Locked): metadata exists, content reads are refused — `get_artifact`, chunked download, and control-plane download all refuse. Release only via local `agent-bridge artifacts release` |
 | `unauthorized` / `invalid_token` / `token_expired` / `insufficient_scope` | Service-token failures |
 | `protocol_incompatible` / `internal` | Version mismatch / bridge-side fault |
 

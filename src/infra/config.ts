@@ -131,6 +131,12 @@ export interface BridgeConfig {
   artifact?: {
     maxArtifactBytes?: number;
     maxTotalBytes?: number;
+    /** 外置扫描器 argv（文件路径由 bridge 追加为末参）；不配置 = 不扫描（add-artifact-quarantine） */
+    scanCommand?: string[];
+    /** 扫描超时：默认 30000，实现层夹 1000 ~ 600000 */
+    scanTimeoutMs?: number;
+    /** 扫描器无法执行/超时的归属：默认 quarantine（失败关闭） */
+    onScanError?: 'quarantine' | 'allow';
   };
   /** 设备展示名（默认 hostname） */
   label?: string;
@@ -319,6 +325,38 @@ export function resolveArtifactLimits(fromConfig?: BridgeConfig['artifact']): {
   return {
     maxArtifactBytes: pick(artifact.maxArtifactBytes, DEFAULT_ARTIFACT_MAX_BYTES),
     maxTotalBytes: pick(artifact.maxTotalBytes, DEFAULT_ARTIFACT_TOTAL_BYTES),
+  };
+}
+
+/**
+ * 入站扫描配置解析（add-artifact-quarantine）：scanCommand 未配置 = 功能整体关闭。
+ * onScanError 只归属「扫描器无法执行/超时」——扫描器跑起来给出非 0 判决 = 判不净，
+ * 与该策略无关（见 core/artifact-scan.ts 模块注释）。
+ */
+export const DEFAULT_ARTIFACT_SCAN_TIMEOUT_MS = 30_000;
+const ARTIFACT_SCAN_TIMEOUT_MIN = 1_000;
+const ARTIFACT_SCAN_TIMEOUT_MAX = 600_000;
+
+export function resolveArtifactScan(fromConfig?: BridgeConfig['artifact']): {
+  scanCommand?: string[];
+  scanTimeoutMs: number;
+  onScanError: 'quarantine' | 'allow';
+} {
+  const artifact = fromConfig ?? {};
+  const rawTimeout = artifact.scanTimeoutMs;
+  const timeout =
+    typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
+      ? Math.floor(rawTimeout)
+      : DEFAULT_ARTIFACT_SCAN_TIMEOUT_MS;
+  return {
+    ...(artifact.scanCommand !== undefined && artifact.scanCommand.length > 0
+      ? { scanCommand: artifact.scanCommand }
+      : {}),
+    scanTimeoutMs: Math.min(
+      ARTIFACT_SCAN_TIMEOUT_MAX,
+      Math.max(ARTIFACT_SCAN_TIMEOUT_MIN, timeout),
+    ),
+    onScanError: artifact.onScanError === 'allow' ? 'allow' : 'quarantine',
   };
 }
 
@@ -559,6 +597,9 @@ function serializeConfig(cfg: BridgeConfig): string {
     const artifact: Record<string, unknown> = {};
     if (cfg.artifact.maxArtifactBytes !== undefined) artifact['max_artifact_bytes'] = cfg.artifact.maxArtifactBytes;
     if (cfg.artifact.maxTotalBytes !== undefined) artifact['max_total_bytes'] = cfg.artifact.maxTotalBytes;
+    if (cfg.artifact.scanCommand !== undefined) artifact['scan_command'] = cfg.artifact.scanCommand;
+    if (cfg.artifact.scanTimeoutMs !== undefined) artifact['scan_timeout_ms'] = cfg.artifact.scanTimeoutMs;
+    if (cfg.artifact.onScanError !== undefined) artifact['on_scan_error'] = cfg.artifact.onScanError;
     if (Object.keys(artifact).length > 0) out['artifact'] = artifact;
   }
   if (cfg.label !== undefined) out['label'] = cfg.label;
@@ -735,13 +776,38 @@ export function loadConfig(): BridgeConfig | null {
   let artifact: BridgeConfig['artifact'];
   if (artifactValue !== undefined) {
     const artifactRaw = artifactValue as Record<string, unknown>;
-    const anyArtifactSet = ['max_artifact_bytes', 'max_total_bytes'].some(
-      (key) => artifactRaw[key] !== undefined,
-    );
+    const scanRaw = artifactRaw['scan_command'] ?? artifactRaw['scanCommand'];
+    if (scanRaw !== undefined) {
+      if (
+        !Array.isArray(scanRaw) ||
+        scanRaw.length === 0 ||
+        scanRaw.some((item) => typeof item !== 'string' || item.trim() === '')
+      ) {
+        throw invalidConfig(file, 'artifact.scan_command 必须是非空字符串数组（argv，不经 shell）');
+      }
+    }
+    const onScanErrorRaw = artifactRaw['on_scan_error'] ?? artifactRaw['onScanError'];
+    if (
+      onScanErrorRaw !== undefined &&
+      onScanErrorRaw !== 'quarantine' &&
+      onScanErrorRaw !== 'allow'
+    ) {
+      throw invalidConfig(file, "artifact.on_scan_error 必须是 'quarantine' 或 'allow'");
+    }
+    const anyArtifactSet = [
+      'max_artifact_bytes',
+      'max_total_bytes',
+      'scan_command',
+      'scan_timeout_ms',
+      'on_scan_error',
+    ].some((key) => artifactRaw[key] !== undefined);
     if (anyArtifactSet) {
       artifact = {
         maxArtifactBytes: optionalNumber(artifactRaw['max_artifact_bytes'], 'artifact.max_artifact_bytes', file, 0),
         maxTotalBytes: optionalNumber(artifactRaw['max_total_bytes'], 'artifact.max_total_bytes', file, 0),
+        ...(scanRaw !== undefined ? { scanCommand: scanRaw as string[] } : {}),
+        scanTimeoutMs: optionalNumber(artifactRaw['scan_timeout_ms'], 'artifact.scan_timeout_ms', file, 0),
+        ...(onScanErrorRaw !== undefined ? { onScanError: onScanErrorRaw as 'quarantine' | 'allow' } : {}),
       };
     }
   }

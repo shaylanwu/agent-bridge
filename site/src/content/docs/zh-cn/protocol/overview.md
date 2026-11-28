@@ -103,6 +103,7 @@ agy 1.5.9 起声明 `headless` 与 `acp-stdio`，旧版只保留 headless。agy 
 | `context_exhausted` | 422 | CLI 报告历史已装不进上下文窗口。原样重试无解——应开新会话或缩短历史。判定来自 CLI 自己的失败文本，不做预算预测 |
 | `artifact_quota_exceeded` | 413 | 上传附件超出 `[artifact]` 配额（单件体积，或租户 CAS 总量含在途）。`artifact_upload_start` 阶段即拒绝并回失败帧；清理 CAS 或调大配额后可重试 |
 | `storage_full` | 507 | chunk 写盘遇 ENOSPC/EDQUOT——宿主磁盘物理写满。传输当场中止；先腾空间再重试 |
+| `artifact_quarantined` | 423 | 附件被入站扫描判不净而隔离：元数据在、内容拒读（get_artifact / 分块下载 / 控制面全拒）。释放只走本机 CLI `artifacts release` |
 
 ## 排队语义
 

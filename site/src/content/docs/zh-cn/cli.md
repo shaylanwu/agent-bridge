@@ -128,6 +128,19 @@ agent-bridge sessions purge --older-than=<天>      # 删一批（按最后更�
 只删已终结的会话，`running` 的会被跳过（删掉等于让平台永远等不到终态）。tombstone 保留，
 该 taskId 永不复用，平台应把 `session_deleted` 当作**放弃重试**的信号，而不是 `task_not_found`。
 
+## artifacts
+
+管理被入站扫描隔离的附件（add-artifact-quarantine）。被隔离的附件保留元数据（证据、审计），
+但一切内容读取被拒——`get_artifact` 回 `artifact_quarantined`（423），分块下载与控制面下载同拒。
+
+```bash
+agent-bridge artifacts list                        # 列出隔离项与原因
+agent-bridge artifacts release <artifactId>        # 误报出口：清除隔离标记恢复读回
+```
+
+`release` **只在本机可用**——任何远端通道都没有释放口（平台被入侵后不得直接释放自己推上来的
+恶意附件）。释放动作写审计日志。
+
 ## daemon
 
 ```bash

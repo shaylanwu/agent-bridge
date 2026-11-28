@@ -64,6 +64,9 @@ export const BRIDGE_ERROR_CODES = [
   // 写盘遇 ENOSPC/EDQUOT：磁盘真满，重试无意义；需清理空间或换机。与 artifact_quota_exceeded
   // 分开——配额是本服务策略（可调），磁盘满是宿主机物理状态（不可调）。
   'storage_full',
+  // 附件被判不净而隔离（add-artifact-quarantine）：元数据在、内容拒读。与 artifact_not_found
+  // 分开——平台要能展示「被安全扫描拦下」而不是「不存在」；释放走本机 CLI artifacts release。
+  'artifact_quarantined',
 ] as const;
 
 export type BridgeErrorCode = (typeof BRIDGE_ERROR_CODES)[number];
@@ -131,6 +134,8 @@ export const ERROR_HTTP_STATUS: Record<BridgeErrorCode, number> = {
   artifact_quota_exceeded: 413,
   // RFC 4918 507 Insufficient Storage：宿主磁盘物理写满（ENOSPC/EDQUOT），非本服务策略。
   storage_full: 507,
+  // RFC 4918 423 Locked：资源存在但被锁——扫描判不净的附件在释放前拒读，语义正对。
+  artifact_quarantined: 423,
 };
 
 /** RFC 9457 `application/problem+json` 对象 */

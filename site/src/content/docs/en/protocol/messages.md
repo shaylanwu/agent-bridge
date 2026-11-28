@@ -449,6 +449,7 @@ State transitions, and the only message that carries terminal results: exit code
 | `kind` | `string` | ✓ |  |
 | `source` | `agent` \| `platform` |  |  |
 | `contentUnavailableReason` | `string` |  |  |
+| `quarantineReason` | `string` |  |  |
 | `eventSeq` | `integer` |  |  |
 
 **Example**
@@ -464,7 +465,8 @@ State transitions, and the only message that carries terminal results: exit code
   "sha256": "string",
   "kind": "string",
   "source": "agent",
-  "contentUnavailableReason": "string"
+  "contentUnavailableReason": "string",
+  "quarantineReason": "string"
 }
 ```
 

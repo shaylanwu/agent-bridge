@@ -25,7 +25,7 @@ export type TurnStatus = 'queued' | 'running' | 'success' | 'failed' | 'cancelle
 export type { InteractionKind };
 export type InteractionState = InteractionRequestState | 'accepted' | 'declined';
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 export const DEFAULT_TENANT = 'default';
 
 function canonicalJson(value: unknown): unknown {
@@ -179,6 +179,8 @@ export interface ArtifactRecord {
   sha256: string;
   kind: string;
   storageKey: string;
+  /** 扫描判不净的隔离原因（add-artifact-quarantine）；undefined = 可用 */
+  quarantineReason?: string;
   createdAt: string;
 }
 
@@ -330,6 +332,7 @@ interface ArtifactRow {
   sha256: string;
   kind: string;
   storage_key: string;
+  quarantine_reason: string | null;
   created_at: string;
 }
 
@@ -499,6 +502,7 @@ function toArtifact(row: ArtifactRow): ArtifactRecord {
     sha256: row.sha256,
     kind: row.kind,
     storageKey: row.storage_key,
+    ...(row.quarantine_reason ? { quarantineReason: row.quarantine_reason } : {}),
     createdAt: row.created_at,
   };
 }
@@ -752,6 +756,7 @@ export class SessionStore {
         sha256 TEXT NOT NULL,
         kind TEXT NOT NULL,
         storage_key TEXT NOT NULL,
+        quarantine_reason TEXT,
         created_at TEXT NOT NULL,
         PRIMARY KEY (tenant_id, artifact_id),
         FOREIGN KEY (tenant_id, session_id) REFERENCES sessions (tenant_id, session_id) ON DELETE CASCADE
@@ -823,6 +828,11 @@ export class SessionStore {
       if (!turnColumns.some((existing) => existing.name === column)) {
         this.db.exec(`ALTER TABLE turns ADD COLUMN ${column} TEXT`);
       }
+    }
+    // v6 -> v7：artifacts.quarantine_reason（add-artifact-quarantine）；NULL = 未隔离/可用
+    const artifactColumns = this.db.pragma('table_info(artifacts)') as Array<{ name: string }>;
+    if (!artifactColumns.some((existing) => existing.name === 'quarantine_reason')) {
+      this.db.exec('ALTER TABLE artifacts ADD COLUMN quarantine_reason TEXT');
     }
     return;
   }
@@ -2210,8 +2220,8 @@ export class SessionStore {
     this.db
       .prepare(
         `INSERT INTO artifacts
-           (tenant_id, artifact_id, session_id, name, mime_type, size, sha256, kind, storage_key, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           (tenant_id, artifact_id, session_id, name, mime_type, size, sha256, kind, storage_key, quarantine_reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (tenant_id, artifact_id) DO NOTHING`,
       )
       .run(
@@ -2224,6 +2234,7 @@ export class SessionStore {
         artifact.sha256,
         artifact.kind,
         artifact.storageKey,
+        artifact.quarantineReason ?? null,
         artifact.createdAt,
       );
     return this.getArtifact(artifact.artifactId, artifact.tenantId) ?? artifact;
@@ -2249,6 +2260,7 @@ export class SessionStore {
           size: artifact.size,
           sha256: artifact.sha256,
           kind: artifact.kind,
+          ...(artifact.quarantineReason ? { quarantineReason: artifact.quarantineReason } : {}),
         },
       });
       this.saveTransfer({ ...transfer, state: 'committed', tempPath: undefined, nextOffset: artifact.size });
@@ -2404,6 +2416,23 @@ export class SessionStore {
     this.db
       .prepare('DELETE FROM artifacts WHERE tenant_id = ? AND artifact_id = ?')
       .run(tenantId, artifactId);
+  }
+
+  /**
+   * 清除隔离标记（add-artifact-quarantine；只由本机 CLI `artifacts release` 调用——
+   * 远端通道不开释放口，否则平台被入侵后可直接释放自己推的恶意附件）。
+   */
+  releaseQuarantine(
+    artifactId: string,
+    tenantId = DEFAULT_TENANT,
+  ): 'released' | 'not_found' | 'not_quarantined' {
+    const artifact = this.getArtifact(artifactId, tenantId);
+    if (!artifact) return 'not_found';
+    if (!artifact.quarantineReason) return 'not_quarantined';
+    this.db
+      .prepare('UPDATE artifacts SET quarantine_reason = NULL WHERE tenant_id = ? AND artifact_id = ?')
+      .run(tenantId, artifactId);
+    return 'released';
   }
 
   listArtifacts(sessionId: string, tenantId = DEFAULT_TENANT): ArtifactRecord[] {

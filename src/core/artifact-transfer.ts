@@ -17,6 +17,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { scanArtifact } from './artifact-scan.js';
 import type { ClientMessage } from '../protocol.js';
 import type { SessionStore } from './session-store.js';
 
@@ -65,6 +66,13 @@ export interface ArtifactQuotaLimits {
   maxTotalBytes: number;
 }
 
+/** 入站扫描配置（add-artifact-quarantine）；不配置 = 不扫描，行为与无此能力一致 */
+export interface ArtifactScanConfig {
+  command: string[];
+  timeoutMs: number;
+  onScanError: 'quarantine' | 'allow';
+}
+
 export class ArtifactTransferManager {
   private readonly transfers = new Map<string, Transfer>();
   private readonly byOperation = new Map<string, string>();
@@ -79,6 +87,8 @@ export class ArtifactTransferManager {
       tenantId?: string;
       /** 配额必选：漏接线直接编译失败，不做「缺省静默无配额」（add-artifact-quota） */
       limits: ArtifactQuotaLimits;
+      /** 入站扫描（可选）：completeUpload 同步执行；不配 = 不扫描 */
+      scan?: ArtifactScanConfig;
     },
   ) {
     this.root = deps.rootDir;
@@ -458,14 +468,19 @@ export class ArtifactTransferManager {
     return { scanned: all.length, deleted: expired.length, filesRemoved };
   }
 
-  artifactPath(sessionId: string, artifactId: string): { path: string; artifact: { name: string; mimeType: string; size: number } } | undefined {
+  artifactPath(sessionId: string, artifactId: string): { path: string; artifact: { name: string; mimeType: string; size: number; quarantineReason?: string } } | undefined {
     const artifact = this.deps.store.getArtifact(artifactId, this.tenant());
     if (!artifact || artifact.sessionId !== sessionId) return undefined;
     const path = join(this.root, artifact.storageKey);
     if (!statSync(path, { throwIfNoEntry: false })) return undefined;
     return {
       path,
-      artifact: { name: artifact.name, mimeType: artifact.mimeType, size: artifact.size },
+      artifact: {
+        name: artifact.name,
+        mimeType: artifact.mimeType,
+        size: artifact.size,
+        ...(artifact.quarantineReason ? { quarantineReason: artifact.quarantineReason } : {}),
+      },
     };
   }
 
@@ -483,6 +498,11 @@ export class ArtifactTransferManager {
     const artifact = this.deps.store.getArtifact(input.artifactId);
     if (!artifact || artifact.sessionId !== input.sessionId) {
       throw new ArtifactTransferError('artifact_not_found', `附件不存在：${input.artifactId}`);
+    }
+    // 隔离拦截（add-artifact-quarantine）：分块下载是 get_artifact 之外的取内容通道，
+    // 不拦这里平台就绕开了读回闸门。
+    if (artifact.quarantineReason) {
+      throw new ArtifactTransferError('artifact_quarantined', `附件被扫描隔离：${artifact.quarantineReason}`);
     }
     const path = join(this.root, artifact.storageKey);
     if (!statSync(path, { throwIfNoEntry: false })) {
@@ -685,6 +705,21 @@ export class ArtifactTransferManager {
     mkdirSync(dirname(target), { recursive: true });
     if (!targetExists) renameSync(transfer.tempPath, target);
     else if (tempExists) rmSync(transfer.tempPath, { force: true });
+    // 入站扫描（add-artifact-quarantine）：SHA 校验通过后、提交前同步执行。
+    // 扫描对象恒为 target：走到这里 target 必然存在（原本就在，或 temp 刚 rename 过来）——
+    // 若按「targetExists ? target : tempPath」会用 rename 前的旧布尔值扫到已消失的 temp。
+    // 判不净仍提交（证据保留、配额照计、可 TTL 回收），只是带 quarantineReason——
+    // 三处读回（get_artifact / 控制面 / startDownload）据此拒绝。
+    let quarantineReason: string | undefined;
+    if (this.deps.scan) {
+      const verdict = scanArtifact({
+        command: this.deps.scan.command,
+        timeoutMs: this.deps.scan.timeoutMs,
+        path: target,
+        onScanError: this.deps.scan.onScanError,
+      });
+      if (!verdict.clean) quarantineReason = verdict.reason;
+    }
     const { artifact, event } = this.deps.store.commitArtifact(
       {
         tenantId: this.tenant(),
@@ -696,6 +731,7 @@ export class ArtifactTransferManager {
         sha256: actual,
         kind: 'attachment',
         storageKey,
+        ...(quarantineReason ? { quarantineReason } : {}),
       },
       transfer.transferId,
     );
@@ -711,6 +747,7 @@ export class ArtifactTransferManager {
         size: artifact.size,
         sha256: artifact.sha256,
         kind: artifact.kind,
+        ...(artifact.quarantineReason ? { quarantineReason: artifact.quarantineReason } : {}),
         eventSeq: event.eventSeq,
       });
     } catch {

@@ -76,4 +76,51 @@ describe('migrate 自愈', () => {
 
     expect(seq2).toBe(seq1 + 1);
   });
+
+  it('v6→v7：老库缺 artifacts.quarantine_reason 列时补列，老行 NULL = 可用', () => {
+    const dir = tempDir();
+    const dbPath = join(dir, 'state.db');
+
+    const first = new SessionStore(dbPath);
+    first.createSession({ sessionId: 'bt_col', mode: 'task', agentType: 'codex', cwd: dir });
+    first.putArtifact({
+      tenantId: 'default',
+      artifactId: 'art_old',
+      sessionId: 'bt_col',
+      name: 'old.txt',
+      mimeType: 'text/plain',
+      size: 3,
+      sha256: 'a'.repeat(64),
+      kind: 'attachment',
+      storageKey: 'default/sha256/aa/abc',
+    });
+    first.close();
+
+    // 复刻老库现场：版本号停在 v6、列不存在
+    const raw = new Database(dbPath);
+    raw.exec('ALTER TABLE artifacts DROP COLUMN quarantine_reason');
+    raw.exec('PRAGMA user_version = 6');
+    raw.close();
+
+    const reopened = new SessionStore(dbPath);
+    const record = reopened.getArtifact('art_old', 'default');
+    // 老行没有隔离标记 = 可用（不回溯重扫的约定）
+    expect(record).toBeDefined();
+    expect(record?.quarantineReason).toBeUndefined();
+    // 新写入可以带隔离标记（列真的回来了）
+    reopened.putArtifact({
+      tenantId: 'default',
+      artifactId: 'art_quar',
+      sessionId: 'bt_col',
+      name: 'q.txt',
+      mimeType: 'text/plain',
+      size: 4,
+      sha256: 'b'.repeat(64),
+      kind: 'attachment',
+      storageKey: 'default/sha256/bb/abd',
+      quarantineReason: 'EICAR FOUND',
+    });
+    expect(reopened.getArtifact('art_quar', 'default')?.quarantineReason).toBe('EICAR FOUND');
+    reopened.close();
+  });
 });

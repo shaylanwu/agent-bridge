@@ -461,6 +461,7 @@ delta 是流式增量，complete 是最终完整文本；messageId 供平台幂�
 | `kind` | `string` | ✓ |  |
 | `source` | `agent` \| `platform` |  |  |
 | `contentUnavailableReason` | `string` |  | no_adapter_artifact_event = 仅 changedFiles 元数据（spec：无 adapter 明确事件不读取内容） |
+| `quarantineReason` | `string` |  | 入站扫描判不净的隔离原因（add-artifact-quarantine）。出现即代表该附件内容拒读： get_artifact 回 artifact_quarantined(423)、分块下载与控制面下载拒绝； 释放只走本机 CLI artifacts release。元数据仍保留（证据、审计）。 |
 | `eventSeq` | `integer` |  |  |
 
 **示例**
@@ -476,7 +477,8 @@ delta 是流式增量，complete 是最终完整文本；messageId 供平台幂�
   "sha256": "string",
   "kind": "string",
   "source": "agent",
-  "contentUnavailableReason": "string"
+  "contentUnavailableReason": "string",
+  "quarantineReason": "string"
 }
 ```
 

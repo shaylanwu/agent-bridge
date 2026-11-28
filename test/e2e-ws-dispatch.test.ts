@@ -21,6 +21,7 @@
  *      真 CLI 会不会发 elicitation 取决于各家实现与账号，桥接侧能自证的就是这一整条
  *      「请求 → 校验 → 应答 → 子进程真的收到」。
  */
+import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -278,6 +279,12 @@ beforeAll(async () => {
     artifactRootDir: artifactRoot,
     // 配额故意给小（单件 64B）：artifact describe 的超限上传用例靠它触发 start 阶段拒绝
     artifactLimits: { maxArtifactBytes: 64, maxTotalBytes: 64 * 1024 },
+    // 入站扫描（add-artifact-quarantine）：恒判不净——隔离 e2e 靠它走「真上传→判决→拒读」全链
+    artifactScan: {
+      command: [process.execPath, '-e', "process.stdout.write('EICAR FOUND'); process.exit(1)"],
+      timeoutMs: 10_000,
+      onScanError: 'quarantine',
+    },
     // 桥接侧日志接出来：失败断言要能看见「为什么没上行」，而不是只看到空数组
     log: (level, line) => logs.push(`[${level}] ${line}`),
   });
@@ -560,6 +567,62 @@ describe('WS 直连：artifact', () => {
     });
     // 拒绝零残留：没有 chunk ack，也没有任何 ready 帧
     expect(frames.some((f) => f.type === 'artifact_upload_ready' && f['transferId'] === 'op_quota_e2e')).toBe(false);
+  });
+
+  it('入站扫描判不净：task_artifact 带 quarantineReason，get_artifact 回 artifact_quarantined', async () => {
+    await ensureConnected();
+    // 必须用**未终态**的会话：ws_cancel_1 早已 cancelled，Emitter 终态幂等闸门会丢事件类
+    // task_artifact（设计内——平台靠豁免的 upload_result + get_task 快照补）。这里直接建
+    // 一个只存在会话行、从未跑过任务的 taskId（startUpload 只要求会话存在）。
+    store.createSession({ sessionId: 'ws_upload_1', mode: 'task', agentType: 'codex', cwd: tmpRoot });
+    // 真走一遍上传全链（beforeAll 配了恒判不净的扫描器；单件 9B < 64B 配额）：
+    // start → ready → chunk → ack → complete → committed，随后元数据可读但内容拒读。
+    const body = Buffer.from('DIRTYDATA', 'utf8');
+    const wholeSha = createHash('sha256').update(body).digest('hex');
+    sendToBridge({
+      type: 'artifact_upload_start',
+      taskId: 'ws_upload_1',
+      operationId: 'op_scan_e2e',
+      name: 'dirty.bin',
+      mimeType: 'application/octet-stream',
+      size: body.length,
+      sha256: wholeSha,
+      chunkSize: body.length,
+    });
+    const ready = await waitForFrame(
+      (f) => f.type === 'artifact_upload_ready' && f['operationId'] === undefined && f['transferId'] !== undefined,
+      'artifact_upload_ready 帧',
+    );
+    const transferId = String(ready['transferId']);
+    sendToBridge({
+      type: 'artifact_upload_chunk',
+      transferId,
+      offset: 0,
+      data: body.toString('base64'),
+      chunkSha256: createHash('sha256').update(body).digest('hex'),
+    });
+    await waitForFrame((f) => f.type === 'artifact_upload_chunk_ack' && f['transferId'] === transferId, 'chunk_ack 帧');
+    sendToBridge({ type: 'artifact_upload_complete', transferId, size: body.length, sha256: wholeSha });
+    const committed = await waitForFrame(
+      (f) => f.type === 'artifact_upload_result' && f['transferId'] === transferId && f['status'] === 'committed',
+      'artifact_upload_result{committed} 帧',
+    );
+    const artifactId = String(committed['artifactId']);
+
+    // task_artifact 带隔离原因（平台据它把附件渲染成「被拦下」而不是「可下载」）
+    const event = await waitForFrame(
+      (f) => f.type === 'task_artifact' && f['artifactId'] === artifactId,
+      'task_artifact 帧（隔离）',
+    );
+    expect(event['quarantineReason']).toBe('EICAR FOUND');
+
+    // get_artifact：元数据在、内容拒读，错误码可分支且不携带正文
+    sendToBridge({ type: 'get_artifact', taskId: 'ws_upload_1', artifactId, requestId: 'req_quar' });
+    const denied = await waitForFrame(
+      (f) => f.type === 'artifact_content' && f['requestId'] === 'req_quar',
+      'artifact_content 帧（隔离拒绝）',
+    );
+    expect(denied).toMatchObject({ found: false, errorCode: 'artifact_quarantined' });
   });
 });
 

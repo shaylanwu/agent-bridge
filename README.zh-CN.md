@@ -89,6 +89,10 @@ agent-bridge approvals purge           # 清理过期记录
 agent-bridge sessions list                        # 会话 + 事件区间 + 最后更新时间
 agent-bridge sessions purge --session=tk_9f1c2a   # 删除一个已终结的会话
 agent-bridge sessions purge --older-than=14       # 删除闲置 14 天以上的已终结会话
+
+# 被隔离附件（add-artifact-quarantine）：扫描判不净的入站附件元数据在、内容拒读
+agent-bridge artifacts list                        # 列出隔离项与原因
+agent-bridge artifacts release art_9f1c2a          # 误报出口：清除隔离标记恢复读回（只在本机可用）
 ```
 
 > `agent-bridge daemon start <platformUrl>` / `stop` / `status` 提供轻量后台进程管理（detached + PID +
@@ -310,6 +314,9 @@ global_max_bytes = 67108864   # 全库事件 payload 总字节预算（0 = 关�
 [artifact]
 max_artifact_bytes = 536870912   # 单件附件体积上限（0 = 关闭该维）
 max_total_bytes    = 2147483648  # 租户 CAS 总量上限（0 = 关闭该维）
+scan_command       = ["clamdscan", "--no-summary"]  # 入站扫描器 argv（可选；文件路径由 bridge 追加为末参，不经 shell）
+scan_timeout_ms    = 30000       # 扫描超时（1000 ~ 600000）
+on_scan_error      = "quarantine" # 扫描器无法执行/超时的归属：quarantine（默认，失败关闭）| allow
 ```
 
 不写该段 = 使用上述默认值（512 MiB / 2 GiB；比例刻意 1:4 —— 单件若与总量同级，一件就能独占配额
@@ -319,6 +326,16 @@ max_total_bytes    = 2147483648  # 租户 CAS 总量上限（0 = 关闭该维）
 `artifact_upload_result { transferId: operationId, status: "failed", errorCode }`，而不是只有本地日志。
 写盘遇 ENOSPC/EDQUOT 时传输当场中止并回 `storage_full`：临时文件清理、传输记录不停留在
 uploading（其声明量不会永久占用在途记账，把后续上传系统性误拒）。
+
+**入站扫描与隔离**（`scan_command` 配置后生效；不配置 = 不扫描，行为与没有该能力完全一致）：
+`artifact_upload_complete` 在整文件 SHA 校验之后、提交之前**同步**执行扫描——判决契约是
+「退出码 0 = 干净；非 0 = 判不净」（不猜各家扫描器的退出码表）；超时或无法执行属扫描器故障，
+由 `on_scan_error` 归属（默认 quarantine 失败关闭）。判不净的附件**仍提交**（证据保留、照常计入
+配额、可 TTL 回收），但 `task_artifact` 事件带 `quarantineReason`（扫描器输出首行 ≤200 字符、
+脱敏），且**一切内容读取被拒**：WS `get_artifact` 回 `artifact_quarantined`（HTTP 423）、
+分块下载与控制面下载端点同拒。误报出口只有本机 CLI：`agent-bridge artifacts release <artifactId>`
+（远端通道不开释放口——平台被入侵后不得成为释放恶意附件的后门）。扫描不回溯历史附件；
+清空 `scan_command` 不撤销既有隔离。
 
 **打开状态库时先跑一次 `PRAGMA quick_check`**（`SessionStore` 的 `integrityCheck`，缺省开启，可显式关闭）。
 理由不是洁癖：损坏的 SQLite 文件通常**能正常打开**、schema 也读得出来，只是跑到一半读页失败 ——
@@ -613,6 +630,7 @@ bridge 会在终态 `task_status` 上**回显 `requestedBy`**，供平台落 `re
 | `context_exhausted` | CLI 自己报告历史已装不进上下文窗口（`prompt is too long: … tokens > … maximum`、`context_length_exceeded` 等）。原样重试同一个 prompt 一定还是失败——应开新会话或缩短历史。判定来自 CLI 自己的失败文本（**不做**模型上下文预算预测），且只替换 `agent_error` |
 | `artifact_quota_exceeded` | 上传附件超出 `[artifact]` 配额（单件体积，或租户 CAS 总量含在途）：`artifact_upload_start` 阶段即拒绝并回 `artifact_upload_result` 失败帧，零 chunk 落盘。清理 CAS（TTL / `:gc`）或调大配额后可重试 |
 | `storage_full` | 写盘遇 ENOSPC/EDQUOT：宿主磁盘物理写满（非本服务策略），传输当场中止、临时文件清理。重试无意义，先腾空间 |
+| `artifact_quarantined` | 附件被入站扫描判不净而隔离（423 Locked）：元数据在、内容拒读——`get_artifact` / 分块下载 / 控制面下载全部拒绝。释放只走本机 `agent-bridge artifacts release` |
 | `unauthorized` / `invalid_token` / `token_expired` / `insufficient_scope` | 服务令牌四类失败 |
 | `protocol_incompatible` / `internal` | 版本不匹配 / bridge 自身异常 |
 

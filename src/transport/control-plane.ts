@@ -1149,6 +1149,11 @@ export async function startControlPlane(
       problem(ctx.res, 404, 'internal', `未找到附件：${artifactId}`);
       return;
     }
+    // 隔离拦截（add-artifact-quarantine）：423 Locked——资源存在但被锁，语义正对
+    if (found.artifact.quarantineReason) {
+      problem(ctx.res, 423, 'artifact_quarantined', `附件被扫描隔离：${found.artifact.quarantineReason}`);
+      return;
+    }
     ctx.res.writeHead(200, {
       'content-type': found.artifact.mimeType || 'application/octet-stream',
       'content-length': String(found.artifact.size),

@@ -136,6 +136,20 @@ Only terminated sessions are deleted; `running` ones are skipped (deleting them 
 platform waiting for a terminal state forever). Tombstones are kept, the taskId is never reused, and
 `session_deleted` should be treated as **give up**, not as `task_not_found`.
 
+## artifacts
+
+Manage inbound artifacts the scanner quarantined (add-artifact-quarantine). A quarantined artifact
+keeps its metadata (evidence, audit) but refuses every content read — `get_artifact` replies
+`artifact_quarantined` (423), chunked download and control-plane download refuse equally.
+
+```bash
+agent-bridge artifacts list                        # list quarantined artifacts and reasons
+agent-bridge artifacts release <artifactId>        # false-positive exit: clear the flag, restore reads
+```
+
+`release` is **local-only** — no remote channel can lift a quarantine (a compromised platform must not
+be able to release its own malicious payload). The action is written to the audit log.
+
 ## daemon
 
 ```bash

@@ -9,9 +9,9 @@ import { createSign, generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { JwtVerifier } from '../src/infra/jwt.js';
 import { request as httpRequest } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Emitter } from '../src/core/emitter.js';
 import { SessionStore } from '../src/core/session-store.js';
 import { PartialMessageTracker } from '../src/core/partial-messages.js';
@@ -72,6 +72,7 @@ function makeDeps(overrides: Partial<ControlPlaneDeps> = {}): ControlPlaneDeps {
       store,
       rootDir: join(tmpdir(), 'agent-bridge-control-plane-artifacts'),
       emit: () => undefined,
+      limits: { maxArtifactBytes: 0, maxTotalBytes: 0 },
     }),
     artifactsForTenant: (tenantId) =>
       new ArtifactTransferManager({
@@ -79,6 +80,7 @@ function makeDeps(overrides: Partial<ControlPlaneDeps> = {}): ControlPlaneDeps {
         rootDir: join(tmpdir(), `agent-bridge-control-plane-artifacts-${tenantId}`),
         emit: () => undefined,
         tenantId,
+        limits: { maxArtifactBytes: 0, maxTotalBytes: 0 },
       }),
     startTask: (req: RunTaskRequest, hooks: TaskHooks): TaskHandle => {
       // 立即成功：测试关心的是 HTTP 层契约，不是真跑 CLI
@@ -530,6 +532,47 @@ describe('本地回环控制面', () => {
       headers: { authorization: 'Bearer abs_x_y' },
     });
     expect(res.status).toBe(404);
+    plane.close();
+  });
+
+  it('GET 被隔离的附件回 423 artifact_quarantined（资源在但被锁）', async () => {
+    const store = new SessionStore(':memory:');
+    store.createSession({ sessionId: 'bt_q_http', mode: 'task', agentType: 'codex', cwd: process.cwd() });
+    const key = 'default/sha256/ab/abc';
+    const root = join(tmpdir(), 'agent-bridge-control-plane-artifacts');
+    mkdirSync(dirname(join(root, key)), { recursive: true });
+    writeFileSync(join(root, key), 'dirty');
+    store.putArtifact({
+      tenantId: 'default',
+      artifactId: 'art_quar_http',
+      sessionId: 'bt_q_http',
+      name: 'dirty.bin',
+      mimeType: 'application/octet-stream',
+      size: 5,
+      sha256: 'a'.repeat(64),
+      kind: 'attachment',
+      storageKey: key,
+      quarantineReason: 'EICAR FOUND',
+    });
+    const manager = new ArtifactTransferManager({
+      store,
+      rootDir: root,
+      emit: () => undefined,
+      limits: { maxArtifactBytes: 0, maxTotalBytes: 0 },
+    });
+    const plane = await start({
+      store,
+      verify: () => ({ ok: true }),
+      // makeDeps 预建的 manager/artifactsForTenant 绑的是它自己的 :memory: store；
+      // artifactsOf 优先取 artifactsForTenant——两个都要换成同一 store 的实例
+      artifacts: manager,
+      artifactsForTenant: () => manager,
+    });
+    const res = await call(plane.port, 'GET', '/v1/sessions/bt_q_http/artifacts/art_quar_http', {
+      headers: { authorization: 'Bearer abs_x_y' },
+    });
+    expect(res.status).toBe(423);
+    expect(res.json<{ code: string }>().code).toBe('artifact_quarantined');
     plane.close();
   });
 

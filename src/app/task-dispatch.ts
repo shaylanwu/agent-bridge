@@ -433,6 +433,12 @@ export function dispatchGetArtifact(msg: GetArtifactMessage, o: TaskDispatchOpti
     deny('artifact_not_found');
     return;
   }
+  // 隔离拦截（add-artifact-quarantine）：元数据在、内容拒读。与 artifact_not_found 分开码，
+  // 平台才能展示「被安全扫描拦下」而不是「不存在」；正文（quarantineReason）不进拒绝帧。
+  if (record.quarantineReason) {
+    deny('artifact_quarantined');
+    return;
+  }
   const meta = {
     type: 'artifact_content' as const,
     taskId: msg.taskId,

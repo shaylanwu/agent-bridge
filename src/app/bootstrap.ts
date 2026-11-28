@@ -26,6 +26,7 @@ import {
   loadConfig,
   resolveDiffMaxBytes,
   resolveArtifactLimits,
+  resolveArtifactScan,
   resolveExternalSandbox,
   resolveInteractionEnabled,
   resolveInteractionTimeoutMs,
@@ -212,6 +213,12 @@ export async function startBridge(flags: Flags, log: SessionLog): Promise<Bridge
       maxQueued: resolveMaxQueued(saved.maxQueued, maxQueueOverride),
       diffMaxBytes: resolveDiffMaxBytes(saved.diffMaxBytes),
       artifactLimits: resolveArtifactLimits(saved.artifact),
+      artifactScan: (() => {
+        const scan = resolveArtifactScan(saved.artifact);
+        return scan.scanCommand
+          ? { command: scan.scanCommand, timeoutMs: scan.scanTimeoutMs, onScanError: scan.onScanError }
+          : undefined;
+      })(),
       captureDiffByDefault: saved.diffDefault === true,
       requireServiceToken: saved.requireServiceToken === true,
       permissionPolicy: resolvePermissionPolicy(saved.permissionPolicy, permissionPolicyOverride),

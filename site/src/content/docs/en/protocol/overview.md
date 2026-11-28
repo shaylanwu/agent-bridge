@@ -112,6 +112,7 @@ route. `off`/`none` disables proxy injection entirely.
 | `context_exhausted` | 422 | The CLI reported the history no longer fits its context window. Retrying cannot help — open a new session or shorten the history. Detected from the CLI's own failure text, never predicted |
 | `artifact_quota_exceeded` | 413 | An upload exceeds the `[artifact]` quota (per-artifact size, or per-tenant CAS total incl. in-flight). Rejected at `artifact_upload_start` with a failure frame; clean up the CAS or raise the quota, then retry |
 | `storage_full` | 507 | A chunk write hit ENOSPC/EDQUOT — the host disk is physically full. The transfer aborts on the spot; free space before retrying |
+| `artifact_quarantined` | 423 | The inbound scanner rejected the artifact: metadata exists, content reads are refused (get_artifact / chunked download / control-plane all refuse). Release only via the local CLI `artifacts release` |
 
 ## Queuing semantics
 

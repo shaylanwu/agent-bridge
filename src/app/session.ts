@@ -41,7 +41,7 @@ import type { ClaudeResident } from './claude-resident.js';
 import { authorizeService } from './service-gate.js';
 import { DEFAULT_TENANT, type SessionStore } from '../core/session-store.js';
 import { DEFAULT_APPROVAL_TTL_MS } from '../core/permission-ledger.js';
-import { ArtifactTransferManager, type ArtifactQuotaLimits } from '../core/artifact-transfer.js';
+import { ArtifactTransferManager, type ArtifactQuotaLimits, type ArtifactScanConfig } from '../core/artifact-transfer.js';
 import { InteractionUrlVault } from '../core/interaction-url.js';
 import { DEFAULT_INTERACTION_TIMEOUT_MS, DEFAULT_MAX_INTERACTIONS_PER_TASK } from '../infra/config.js';
 
@@ -85,6 +85,8 @@ export interface SessionOptions {
   artifactRootDir: string;
   /** 附件存储配额（add-artifact-quota）：必选，默认值在 bootstrap 解析层补齐 */
   artifactLimits: ArtifactQuotaLimits;
+  /** 入站扫描（add-artifact-quarantine）：不配置 = 不扫描；bootstrap 用 resolveArtifactScan 解析 */
+  artifactScan?: ArtifactScanConfig;
   log: SessionLog;
 }
 
@@ -201,6 +203,7 @@ export function createSession(opts: SessionOptions): BridgeSession {
     emit: (msg) => emitter?.emit(msg),
     rootDir: opts.artifactRootDir,
     limits: opts.artifactLimits,
+    scan: opts.artifactScan,
   });
   const artifactsByTenant = new Map<string, ArtifactTransferManager>();
   const artifactsForTenant = (tenantId: string): ArtifactTransferManager => {
@@ -213,6 +216,7 @@ export function createSession(opts: SessionOptions): BridgeSession {
       rootDir: opts.artifactRootDir,
       tenantId,
       limits: opts.artifactLimits,
+      scan: opts.artifactScan,
     });
     artifactsByTenant.set(tenantId, manager);
     return manager;

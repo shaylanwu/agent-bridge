@@ -6,6 +6,7 @@
  */
 
 import { cmdApprovals } from '../commands/approvals.js';
+import { cmdArtifacts } from '../commands/artifacts.js';
 import { cmdConnect } from '../commands/connect.js';
 import { cmdDaemon } from '../commands/daemon.js';
 import { cmdLogout } from '../commands/logout.js';
@@ -28,6 +29,7 @@ export const COMMANDS: Record<string, CommandFn> = {
   logout: cmdLogout,
   services: cmdServices,
   approvals: cmdApprovals,
+  artifacts: cmdArtifacts,
   sessions: cmdSessions,
   daemon: cmdDaemon,
 };

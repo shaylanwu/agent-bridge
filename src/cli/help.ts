@@ -47,6 +47,9 @@ ${C.bold('agent-bridge')} ${version()} —— 把本机 AI 编码 CLI 接入你�
   agent-bridge sessions list|purge
       本地状态库里的会话历史：list 看会话与事件区间；purge 整会话删除（--session=<id> 或 --older-than=<天>）
       purge 只删已终结会话，保留 tombstone —— 平台对这些 taskId 随后收到 session_deleted(410)，不应重试
+  agent-bridge artifacts list | release <artifactId>
+      被扫描隔离的附件（add-artifact-quarantine）：list 列出隔离项与原因；release 清除隔离标记恢复读回
+      release 只在本机可用（远端通道无释放口）；动作写审计日志
   agent-bridge daemon start <platformUrl> | stop | status | install <platformUrl> | uninstall
       轻量后台进程管理（detached + PID + daemon.log）；install/uninstall 注册当前用户服务
       Linux systemd user / macOS LaunchAgent / Windows 计划任务；均支持 --dry-run
