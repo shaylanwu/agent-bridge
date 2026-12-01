@@ -87,7 +87,7 @@ agent-bridge approvals purge           # 清理过期记录
 
 # 会话历史（1.0）：session_deleted(410) 的唯一产生点 —— close_session 只关闭、保留历史
 agent-bridge sessions list                        # 会话 + 事件区间 + 最后更新时间
-agent-bridge sessions purge --session=tk_9f1c2a   # 删除一个已终结的会话
+agent-bridge sessions purge --session=tk_9f1c2a   # 删除一个已终结的会话（级联回收失去引用的 CAS 文件）
 agent-bridge sessions purge --older-than=14       # 删除闲置 14 天以上的已终结会话
 
 # 被隔离附件（add-artifact-quarantine）：扫描判不净的入站附件元数据在、内容拒读
@@ -684,7 +684,7 @@ bridge 会在终态 `task_status` 上**回显 `requestedBy`**，供平台落 `re
 | GET | `/v1/agents` | `device:read` |
 | POST | `/v1/agents:scan` | `device:read` |
 | GET | `/v1/board` | `task:read`（面板聚合视图：任务 + 计数 + 容量） |
-| POST | `/v1/artifacts:gc` | `task:cancel`（显式 artifact TTL 清理，支持 dryRun） |
+| POST | `/v1/artifacts:gc` | `task:cancel`（显式 CAS 清理：`mode:"ttl"` 按 TTL 引用计数回收——默认；`mode:"orphans"` 按盘对账回收无引用孤儿文件；均支持 dryRun） |
 | GET | `/v1/sessions` | `session:read` 或 `task:read`（持久会话列表） |
 | GET | `/v1/sessions/{id}` | `session:read` 或 `task:read`（会话快照 + eventSeq 窗口） |
 | GET | `/v1/sessions/{id}/events` | `session:read` 或 `task:read`（SSE：回放 + 实时事件） |

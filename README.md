@@ -102,7 +102,7 @@ agent-bridge approvals purge           # drop expired rows
 
 # Session history (1.0): the only producer of session_deleted (410) — close_session keeps history
 agent-bridge sessions list                        # sessions + event range + last update
-agent-bridge sessions purge --session=tk_9f1c2a   # delete one terminated session
+agent-bridge sessions purge --session=tk_9f1c2a   # delete one terminated session (cascades to unreferenced CAS files)
 agent-bridge sessions purge --older-than=14       # delete terminated sessions idle for 14+ days
 
 # Quarantined artifacts (add-artifact-quarantine): inbound artifacts the scanner rejected keep
@@ -754,7 +754,7 @@ Remote platforms keep using the outbound WebSocket; this is a separate channel, 
 | GET | `/v1/agents` | `device:read` |
 | POST | `/v1/agents:scan` | `device:read` |
 | GET | `/v1/board` | `task:read` (board aggregate: tasks + counts + capacity) |
-| POST | `/v1/artifacts:gc` | `task:cancel` (explicit artifact TTL cleanup, dryRun supported) |
+| POST | `/v1/artifacts:gc` | `task:cancel` (explicit CAS cleanup: `mode:"ttl"` reference-counted TTL eviction — default; `mode:"orphans"` disk-vs-ledger sweep reclaiming unreferenced files; both support dryRun) |
 | GET | `/v1/sessions` | `session:read` or `task:read` (persistent sessions) |
 | GET | `/v1/sessions/{id}` | `session:read` or `task:read` (session snapshot + eventSeq window) |
 | GET | `/v1/sessions/{id}/events` | `session:read` or `task:read` (SSE: replay + live events) |

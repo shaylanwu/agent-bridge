@@ -13,8 +13,24 @@
 import { posFlag, strFlag, type Flags } from '../cli/flags.js';
 import { C, out } from '../cli/render.js';
 import { DEFAULT_TENANT, SessionStore } from '../core/session-store.js';
-import { stateDbPath } from '../infra/config.js';
+import { stateDbPath, stateDir } from '../infra/config.js';
 import { writeAudit } from '../infra/audit.js';
+import { rmSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+
+/** 字节量的人类可读形态（purge 回收汇总用；<1 KiB 直接给字节数） */
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KiB', 'MiB', 'GiB'];
+  let value = bytes;
+  let unit = '';
+  for (const next of units) {
+    unit = next;
+    value /= 1024;
+    if (value < 1024) break;
+  }
+  return `${value.toFixed(1)} ${unit}`;
+}
 
 /** `--older-than=<days>` → 截止时间戳；非法或未给返回 undefined */
 function cutoffFromDays(days: string | undefined): number | undefined {
@@ -85,6 +101,7 @@ export function cmdSessions(flags: Flags): void {
 
       let deleted = 0;
       let skipped = 0;
+      const orphanedKeys: string[] = [];
       for (const session of targets) {
         const result = db.deleteSession(session.sessionId, { tenantId, reason: 'cli_purge' });
         if (!result.deleted) {
@@ -95,6 +112,7 @@ export function cmdSessions(flags: Flags): void {
           continue;
         }
         deleted += 1;
+        orphanedKeys.push(...(result.orphanedKeys ?? []));
         writeAudit({
           at: new Date().toISOString(),
           action: 'session_purge',
@@ -107,7 +125,26 @@ export function cmdSessions(flags: Flags): void {
         out.error('没有会话被删除。');
         process.exit(1);
       }
+      // 引用计数收尾（fix-artifact-refcount）：删除失去全部引用的 CAS 文件。
+      // 单个失败只告警不翻转 purge 结果——行删除已成功（410 生效），漏删由 gc 孤儿扫描兜底。
+      let filesRemoved = 0;
+      let bytesRemoved = 0;
+      const casRoot = join(stateDir(), 'artifacts');
+      for (const key of new Set(orphanedKeys)) {
+        const file = join(casRoot, key);
+        try {
+          const size = statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+          rmSync(file, { force: true });
+          filesRemoved += 1;
+          bytesRemoved += size;
+        } catch (error) {
+          out.warn(`CAS 文件删除失败（留待 gc 孤儿扫描补收）：${key} —— ${(error as Error).message}`);
+        }
+      }
       out.ok(`✅ 已删除 ${deleted} 个会话${skipped ? `（跳过 ${skipped} 个）` : ''}`);
+      if (filesRemoved > 0) {
+        out.info(`已回收 ${filesRemoved} 个无引用 CAS 文件（${formatBytes(bytesRemoved)}）。`);
+      }
       out.info('tombstone 已保留：平台对这些 taskId 会收到 session_deleted（410），不应重试。');
       return;
     }

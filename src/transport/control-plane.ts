@@ -1174,7 +1174,19 @@ export async function startControlPlane(
 
   const handleArtifactsGc = (ctx: RouteContext): void => {
     if (!authorize(ctx, 'task:cancel')) return;
-    const body = (ctx.body ?? {}) as { ttlDays?: unknown; dryRun?: unknown };
+    const body = (ctx.body ?? {}) as { ttlDays?: unknown; dryRun?: unknown; mode?: unknown };
+    const mode = body.mode === undefined ? 'ttl' : body.mode;
+    if (mode !== 'ttl' && mode !== 'orphans') {
+      problem(ctx.res, 400, 'cwd_not_allowed', `mode 必须是 'ttl' 或 'orphans'`);
+      return;
+    }
+    const dryRun = body.dryRun === true;
+    if (mode === 'orphans') {
+      // 孤儿扫描（fix-artifact-refcount）：按盘对账回收无引用文件——存量泄漏的唯一恢复通道
+      const result = artifactsOf(ctx).cleanupOrphans({ dryRun });
+      json(ctx.res, 200, { mode, dryRun, ...result });
+      return;
+    }
     const ttlDays = typeof body.ttlDays === 'number' ? Math.floor(body.ttlDays) : 30;
     if (!Number.isFinite(ttlDays) || ttlDays <= 0) {
       problem(ctx.res, 400, 'cwd_not_allowed', 'ttlDays 必须是正整数');
@@ -1182,9 +1194,9 @@ export async function startControlPlane(
     }
     const result = artifactsOf(ctx).cleanupArtifacts({
       olderThanMs: ttlDays * 24 * 60 * 60 * 1000,
-      dryRun: body.dryRun === true,
+      dryRun,
     });
-    json(ctx.res, 200, { ttlDays, dryRun: body.dryRun === true, ...result });
+    json(ctx.res, 200, { ttlDays, dryRun, ...result });
   };
 
   const handleSessionSnapshot = (ctx: RouteContext, id: string): void => {

@@ -995,7 +995,14 @@ export class SessionStore {
   deleteSession(
     sessionId: string,
     opts: { tenantId?: string; reason?: string } = {},
-  ): { deleted: boolean; events: number; turns: number; reason?: 'not_found' | 'session_running' } {
+  ): {
+    deleted: boolean;
+    events: number;
+    turns: number;
+    /** 删除后同租户零引用的 storage_key（调用方负责删 CAS 文件）；未删除时不存在 */
+    orphanedKeys?: string[];
+    reason?: 'not_found' | 'session_running';
+  } {
     const tenantId = opts.tenantId ?? DEFAULT_TENANT;
     const session = this.getSession(sessionId, tenantId);
     if (!session) return { deleted: false, events: 0, turns: 0, reason: 'not_found' };
@@ -1013,6 +1020,13 @@ export class SessionStore {
         );
       const events = count('events');
       const turns = count('turns');
+      // 引用计数（fix-artifact-refcount）：CASCADE 删除前先收集本会话的 storage_key——
+      // 行是引用账本的唯一载体，行删掉后就没人知道这些文件是否存在他处引用了。
+      const keys = (
+        this.db
+          .prepare('SELECT DISTINCT storage_key FROM artifacts WHERE tenant_id = ? AND session_id = ?')
+          .all(tenantId, sessionId) as Array<{ storage_key: string }>
+      ).map((row) => row.storage_key);
       this.db.prepare('DELETE FROM artifact_transfers WHERE tenant_id = ? AND session_id = ?').run(tenantId, sessionId);
       // 其余子表靠 ON DELETE CASCADE 带走（连接上已开 foreign_keys = ON）
       this.db.prepare('DELETE FROM sessions WHERE tenant_id = ? AND session_id = ?').run(tenantId, sessionId);
@@ -1024,10 +1038,19 @@ export class SessionStore {
            ON CONFLICT (tenant_id, session_id) DO UPDATE SET closed_at = excluded.closed_at, reason = excluded.reason`,
         )
         .run(tenantId, sessionId, at, opts.reason ?? 'deleted');
-      return { events, turns };
+      return { events, turns, keys };
     });
-    const counts = tx();
-    return { deleted: true, ...counts };
+    const { events, turns, keys } = tx();
+    // 提交后逐 key 探测同租户剩余引用（显式 WHERE tenant_id：引用账本按租户记账）。
+    // 只报告事实，不碰文件系统——store 不持有 CAS 根目录，删除是调用方的职责。
+    const hasRef = this.db.prepare(
+      'SELECT 1 FROM artifacts WHERE tenant_id = ? AND storage_key = ? LIMIT 1',
+    );
+    const orphanedKeys: string[] = [];
+    for (const key of new Set(keys)) {
+      if (!hasRef.get(tenantId, key)) orphanedKeys.push(key);
+    }
+    return { deleted: true, events, turns, orphanedKeys };
   }
 
   /**

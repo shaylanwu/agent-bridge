@@ -349,14 +349,15 @@ paths:
   /v1/artifacts:gc:
     post:
       tags: [artifacts]
-      summary: 显式 TTL 清理 artifact（按 CAS 引用计数，不自动执行）
+      summary: 显式 CAS 清理（mode=ttl 按 TTL 引用计数回收；mode=orphans 按盘对账回收无引用孤儿文件）
       requestBody:
         content:
           application/json:
             schema:
               type: object
               properties:
-                ttlDays: { type: integer, minimum: 1, default: 30 }
+                mode: { type: string, enum: [ttl, orphans], default: ttl }
+                ttlDays: { type: integer, minimum: 1, default: 30, description: 仅 mode=ttl 使用 }
                 dryRun: { type: boolean, default: false }
       responses:
         '200':
@@ -366,10 +367,11 @@ paths:
               schema:
                 type: object
                 properties:
-                  ttlDays: { type: integer }
+                  mode: { type: string, enum: [ttl, orphans] }
+                  ttlDays: { type: integer, description: 仅 mode=ttl 返回 }
                   dryRun: { type: boolean }
                   scanned: { type: integer }
-                  deleted: { type: integer }
+                  deleted: { type: integer, description: 仅 mode=ttl 返回 }
                   filesRemoved: { type: integer }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }

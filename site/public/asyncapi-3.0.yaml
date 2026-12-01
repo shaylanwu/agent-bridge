@@ -398,6 +398,12 @@ channels:
             contentUnavailableReason:
               type: string
               description: 'no_adapter_artifact_event = 仅 changedFiles 元数据（spec：无 adapter 明确事件不读取内容）'
+            quarantineReason:
+              type: string
+              description: |
+                入站扫描判不净的隔离原因（add-artifact-quarantine）。出现即代表该附件内容拒读：
+                get_artifact 回 artifact_quarantined(423)、分块下载与控制面下载拒绝；
+                释放只走本机 CLI artifacts release。元数据仍保留（证据、审计）。
             eventSeq: { type: integer, minimum: 1 }
       artifact_upload_ready:
         name: artifact_upload_ready
@@ -997,3 +1003,7 @@ components:
         - task_not_found
         - artifact_not_found
         - session_not_continuable
+        - context_exhausted
+        - artifact_quota_exceeded
+        - storage_full
+        - artifact_quarantined

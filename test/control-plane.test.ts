@@ -9,7 +9,7 @@ import { createSign, generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { JwtVerifier } from '../src/infra/jwt.js';
 import { request as httpRequest } from 'node:http';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Emitter } from '../src/core/emitter.js';
@@ -601,6 +601,66 @@ describe('本地回环控制面', () => {
     });
     expect(res.status).toBe(200);
     expect(res.json()).toMatchObject({ ttlDays: 30, dryRun: true, scanned: 0, deleted: 0 });
+    plane.close();
+  });
+
+  it('POST /v1/artifacts:gc {mode:"orphans"} 按盘对账回收无引用文件；非法 mode 400', async () => {
+    const store = new SessionStore(':memory:');
+    store.createSession({ sessionId: 'bt_gc_orphan', mode: 'task', agentType: 'codex', cwd: process.cwd() });
+    const root = mkdtempSync(join(tmpdir(), 'agent-bridge-gc-orphans-'));
+    // 盘上两份：一份有行引用（幸存）、一份无引用（孤儿，回收）
+    const liveKey = 'default/sha256/aa/' + 'a'.repeat(64);
+    const orphanKey = 'default/sha256/bb/' + 'b'.repeat(64);
+    for (const key of [liveKey, orphanKey]) {
+      mkdirSync(dirname(join(root, key)), { recursive: true });
+      writeFileSync(join(root, key), 'x');
+    }
+    store.putArtifact({
+      tenantId: 'default',
+      artifactId: 'art_gc_live',
+      sessionId: 'bt_gc_orphan',
+      name: 'live.bin',
+      mimeType: 'application/octet-stream',
+      size: 1,
+      sha256: 'c'.repeat(64),
+      kind: 'attachment',
+      storageKey: liveKey,
+    });
+    const manager = new ArtifactTransferManager({
+      store,
+      rootDir: root,
+      emit: () => undefined,
+      limits: { maxArtifactBytes: 0, maxTotalBytes: 0 },
+    });
+    const plane = await start({
+      store,
+      verify: () => ({ ok: true }),
+      artifacts: manager,
+      artifactsForTenant: () => manager,
+    });
+
+    const res = await call(plane.port, 'POST', '/v1/artifacts:gc', {
+      body: { mode: 'orphans' },
+      headers: { authorization: 'Bearer abs_x_y' },
+    });
+    expect(res.status).toBe(200);
+    expect(res.json()).toMatchObject({ mode: 'orphans', scanned: 2, filesRemoved: 1 });
+    expect(existsSync(join(root, orphanKey))).toBe(false);
+    expect(existsSync(join(root, liveKey))).toBe(true); // 被引用文件幸存
+
+    const bad = await call(plane.port, 'POST', '/v1/artifacts:gc', {
+      body: { mode: 'nope' },
+      headers: { authorization: 'Bearer abs_x_y' },
+    });
+    expect(bad.status).toBe(400);
+
+    // 缺省（不带 mode）= ttl 行为不变
+    const legacy = await call(plane.port, 'POST', '/v1/artifacts:gc', {
+      body: { ttlDays: 30, dryRun: true },
+      headers: { authorization: 'Bearer abs_x_y' },
+    });
+    expect(legacy.status).toBe(200);
+    expect(legacy.json()).toMatchObject({ ttlDays: 30, scanned: 1, deleted: 0 });
     plane.close();
   });
 

@@ -8,8 +8,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
+  existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readSync,
   renameSync,
   rmSync,
@@ -466,6 +468,35 @@ export class ArtifactTransferManager {
       if (!input.dryRun) rmSync(join(this.root, key), { force: true });
     }
     return { scanned: all.length, deleted: expired.length, filesRemoved };
+  }
+
+  /**
+   * 孤儿扫描（fix-artifact-refcount）：按盘对账，回收「无任何行引用」的 CAS 文件。
+   *
+   * 存量泄漏的唯一恢复通道——deleteSession 修复只防未来的泄漏，修复前 purge 遗留的孤儿
+   * （行已删、文件还在）没有账本可查，只能与 DB 引用集合求差。被引用文件永远幸存；
+   * dryRun 只报告不删（gc 端点既有约定）。
+   */
+  cleanupOrphans(input: { dryRun?: boolean } = {}): { scanned: number; filesRemoved: number } {
+    const referenced = new Set(
+      this.deps.store.listAllArtifacts(this.tenant()).map((artifact) => artifact.storageKey),
+    );
+    const casRoot = join(this.root, this.tenant(), 'sha256');
+    if (!existsSync(casRoot)) return { scanned: 0, filesRemoved: 0 };
+    let scanned = 0;
+    let filesRemoved = 0;
+    for (const prefix of readdirSync(casRoot)) {
+      const prefixDir = join(casRoot, prefix);
+      if (!statSync(prefixDir, { throwIfNoEntry: false })?.isDirectory()) continue;
+      for (const file of readdirSync(prefixDir)) {
+        scanned += 1;
+        const key = `${this.tenant()}/sha256/${prefix}/${file}`;
+        if (referenced.has(key)) continue;
+        filesRemoved += 1;
+        if (!input.dryRun) rmSync(join(prefixDir, file), { force: true });
+      }
+    }
+    return { scanned, filesRemoved };
   }
 
   artifactPath(sessionId: string, artifactId: string): { path: string; artifact: { name: string; mimeType: string; size: number; quarantineReason?: string } } | undefined {

@@ -20,7 +20,7 @@ description: 可选的本地回环控制面全部端点 —— 由 OpenAPI 契�
 | `GET` | [`/v1/agents`](#op-get-v1-agents) | 已安装 AI Agent 及其凭据状态 |
 | `POST` | [`/v1/agents:scan`](#op-post-v1-agents-scan) | 触发一次全新扫描 |
 | `GET` | [`/v1/board`](#op-get-v1-board) | 面板聚合视图：任务注册表 + 计数 + 容量（与终端面板同源） |
-| `POST` | [`/v1/artifacts:gc`](#op-post-v1-artifacts-gc) | 显式 TTL 清理 artifact（按 CAS 引用计数，不自动执行） |
+| `POST` | [`/v1/artifacts:gc`](#op-post-v1-artifacts-gc) | 显式 CAS 清理（mode=ttl 按 TTL 引用计数回收；mode=orphans 按盘对账回收无引用孤儿文件） |
 | `GET` | [`/v1/sessions`](#op-get-v1-sessions) | 持久会话列表（按 created_at 升序，返回末尾 limit 条） |
 | `GET` | [`/v1/sessions/{id}`](#op-get-v1-sessions-id) | 会话快照（Session + Turns + Events + Artifacts） |
 | `GET` | [`/v1/sessions/{id}/artifacts/{artifactId}`](#op-get-v1-sessions-id-artifacts-artifactid) | 下载会话附件（流式，Content-Disposition attachment） |
@@ -439,7 +439,7 @@ description: 可选的本地回环控制面全部端点 —— 由 OpenAPI 契�
 
 ### POST /v1/artifacts:gc
 
-**显式 TTL 清理 artifact（按 CAS 引用计数，不自动执行）**
+**显式 CAS 清理（mode=ttl 按 TTL 引用计数回收；mode=orphans 按盘对账回收无引用孤儿文件）**
 
 **鉴权**：需要 Bearer 服务令牌  (`abs_<kid>_<secret>`)
 
@@ -448,6 +448,7 @@ description: 可选的本地回环控制面全部端点 —— 由 OpenAPI 契�
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
+| `mode` | `ttl` \| `orphans` |  |  |
 | `ttlDays` | `integer` |  |  |
 | `dryRun` | `boolean` |  |  |
 
@@ -456,6 +457,7 @@ description: 可选的本地回环控制面全部端点 —— 由 OpenAPI 契�
 
 ```json
 {
+  "mode": "ttl",
   "ttlDays": 1,
   "dryRun": true
 }
@@ -476,6 +478,7 @@ description: 可选的本地回环控制面全部端点 —— 由 OpenAPI 契�
 
 ```json
 {
+  "mode": "ttl",
   "ttlDays": 1,
   "dryRun": true,
   "scanned": 1,
