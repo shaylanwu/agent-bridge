@@ -32,6 +32,15 @@ semantic-release has for a major bump: if the commit message is wrong, the versi
 page are wrong too, which is why the `commit-msg` hook (commitlint) rejects malformed ones first.
 
 <!-- CHANGELOG:BEGIN -->
+## [1.3.0](https://github.com/shaylanwu/agent-bridge/compare/v1.2.3...v1.3.0) (2026-12-01)
+
+
+### Features
+
+* **artifact:** 会话删除的 CAS 引用计数与孤儿回收——purge 不再泄漏、gc 增 orphans 模式 ([71304a6](https://github.com/shaylanwu/agent-bridge/commit/71304a6f92a1b570c650bc36ac0a3c893a87572e))
+* **artifact:** 附件入站扫描与隔离——外置扫描器、三处读回拦截、本机 release ([08bae54](https://github.com/shaylanwu/agent-bridge/commit/08bae5482598b026ab2249b55e0b8d3650b13bf7))
+* **artifact:** 附件存储配额——单件 512 MiB / 租户 2 GiB，start 拒绝必须回帧，ENOSPC 当场中止 ([05e24f3](https://github.com/shaylanwu/agent-bridge/commit/05e24f3ee74bdb5c1d2e979088a6e8b0a2624383))
+
 ## [1.2.3](https://github.com/shaylanwu/agent-bridge/compare/v1.2.2...v1.2.3) (2026-11-28)
 
 
