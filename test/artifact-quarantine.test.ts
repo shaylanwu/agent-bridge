@@ -175,20 +175,22 @@ describe('附件隔离', () => {
     expect(emitted[0]).toMatchObject({ type: 'artifact_content', found: true });
   });
 
-  it('隔离的传输被 abort 后临时文件清理不影响已提交判定（扫描对象是提交后文件）', () => {
-    // 边界钉住：complete 时 temp 可能已 rename 成 target（正常路径）——
-    // 扫描必须扫「真正落盘的那份」，不扫已消失的 temp。这里走正常 rename 路径覆盖。
+  it('扫描对象是提交后的 CAS 文件而不是已消失的 temp（判决编码判别，跨平台）', () => {
+    // 边界钉住：complete 时 temp 已 rename 成 target——扫描必须扫「真正落盘的那份」。
+    // 判别编码进扫描器判决：末参含 `sha256` 段（= CAS 路径专属段，temp 路径 .tmp/tr_xxx
+    // 不含它）才判不净。若实现误扫 temp → 判干净 → 不隔离 → 断言红。
+    // ⚠️ 不能断言脱敏后 reason 的路径内容：LONG_RUN_RE 折叠在 Linux 上会吞掉路径中段
+    // （v1.3.0 发布前 CI 抓到的平台脆弱性），Windows 上却恰好不触发。
     const { store, manager } = setup({
-      scan: { command: [NODE, '-e', `process.stdout.write('found ' + process.argv.at(-1)); process.exit(1)`], timeoutMs: 10_000, onScanError: 'quarantine' },
+      scan: {
+        command: [NODE, '-e', `process.exit(process.argv.at(-1).includes('sha256') ? 1 : 0)`],
+        timeoutMs: 10_000,
+        onScanError: 'quarantine',
+      },
     });
     const body = Buffer.alloc(8, 8);
     const result = upload(manager, 'op_renamed', body);
     const record = store.getArtifact(result.artifactId!, 'default');
-    // reason 要带 CAS 内路径（证明扫的是 rename 后的 target，不是已消失的 temp）。
-    // 注意：64 位 hex 文件名命中脱敏 LONG_RUN_RE 折叠为「前 6 字符…[64]」，
-    // 所以只比折叠保留前缀 + CAS 路径专属段 `sha256`（无分隔符，跨平台稳定）。
-    const casFile = record!.storageKey.split('/').pop()!;
-    expect(record?.quarantineReason).toContain('sha256');
-    expect(record?.quarantineReason).toContain(casFile.slice(0, 6));
+    expect(record?.quarantineReason).toBeDefined();
   });
 });
